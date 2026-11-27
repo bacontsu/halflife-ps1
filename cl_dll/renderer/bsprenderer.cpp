@@ -5788,7 +5788,7 @@ void CBSPRenderer::DrawDynamicLightsForWorld()
 
 	glEnable(GL_BLEND);
 	glDepthMask(GL_FALSE);
-	glDepthFunc(GL_EQUAL);
+	glDepthFunc(GL_LEQUAL);
 
 	// Set this
 	m_pCurrentEntity = gEngfuncs.GetEntityByIndex(0);
@@ -5817,7 +5817,12 @@ void CBSPRenderer::DrawDynamicLightsForWorld()
 			SetDynLightBBox();
 		}
 
+		glEnable(GL_POLYGON_OFFSET_FILL);
+		glPolygonOffset(-1.0f, -1.0f);
+
 		RecursiveWorldNodeLight(m_pWorld->nodes);
+
+		glDisable(GL_POLYGON_OFFSET_FILL);
 
 		for (int i = 0; i < m_iNumRenderEntities; i++)
 		{
@@ -6039,7 +6044,7 @@ void CBSPRenderer::DrawDynamicLightsForEntity(cl_entity_t* pEntity)
 
 	glEnable(GL_BLEND);
 	glDepthMask(GL_FALSE);
-	glDepthFunc(GL_EQUAL);
+	glDepthFunc(GL_LEQUAL);
 
 	for (int l = 0; l < MAX_DYNLIGHTS; l++, dl++)
 	{
