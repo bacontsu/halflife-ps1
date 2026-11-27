@@ -48,7 +48,14 @@ public:
 
 	void DrawShadowPasses();
 	void CreateShadowMap();
+	void CreatePointShadowMaps();
+	void CreatePointShadowCube(GLuint cubemap);
+	GLuint GetShadowCubeMap(int index);
+	void FreeShadowCubeMaps();
 	void DrawWorldSolid();
+	void DrawWorldSolidInternal(Vector vAngles, float flFOV, float flFarDist);
+	void DrawShadowScene();
+	void DrawShadowEntities();
 	void SetupSpotlightVis();
 
 	void DrawDetailsSolid();
@@ -209,12 +216,14 @@ public:
 	bool m_bSecondPassNeeded;
 	bool m_bMirroring;
 	bool m_bLightShadow;
+	bool m_bLightCubeShadow;
 
 	bool m_bReloaded;
 	bool m_bRadialFogSupport;
 	bool m_bShaderSupport;
 	bool m_bShadowSupport;
 	bool m_bShadowPCFSupport;
+	bool m_bCubeShadowSupport;
 	bool m_bSpecialFog;
 	bool m_bGotAdditional;
 
@@ -234,6 +243,9 @@ public:
 	Vector m_vCurDLightOrigin;
 	Vector m_vCurSpotForward;
 
+	// View origin of the current frame, used to pick the point lights closest to the viewer
+	Vector m_vShadowViewOrigin;
+
 	cvar_t* m_pCvarSpeeds;
 	cvar_t* m_pCvarDetailTextures;
 	cvar_t* m_pCvarDynamic;
@@ -243,6 +255,9 @@ public:
 	cvar_t* m_pCvarRadialFog;
 	cvar_t* m_pCvarPCFShadows;
 	cvar_t* m_pCvarShadows;
+	cvar_t* m_pCvarPointShadows;
+	cvar_t* m_pCvarShadowBias;
+	cvar_t* m_pCvarShadowSoftness;
 
 	Vector m_vDLightMins;
 	Vector m_vDLightMaxs;
@@ -302,7 +317,11 @@ public:
 
 	CGLSLShader m_fogShader;	// Fragment only
 	CGLSLShader m_shadowShader; // Fragment only
+	CGLSLShader m_pointShadowShader; // Fragment only
 	CGLSLShader m_decalShader;	// Fragment only
+
+	// Pool of cube depth maps used for point light shadows
+	GLuint m_puiShadowCubeMaps[MAX_POINTSHADOW_MAPS];
 
 	PFNGLCLIENTACTIVETEXTUREARBPROC glClientActiveTextureARB;
 	PFNGLACTIVETEXTUREARBPROC glActiveTextureARB;

@@ -266,6 +266,8 @@ constexpr int MAX_DYNLIGHTS = 64;
 constexpr int MAX_MAP_DETAILOBJECTS = 512;
 constexpr int MAX_MAP_LEAFS = 65534;
 constexpr int DEPTHMAP_RESOLUTION = 256;
+constexpr int SHADOWCUBE_RESOLUTION = 256;
+constexpr int MAX_POINTSHADOW_MAPS = 8;
 constexpr int MAX_MAP_TEXTURES = 512;
 constexpr int LIGHTMAP_RESOLUTION = 1024;
 constexpr int LIGHTMAP_NUMCOLUMNS = 8;
@@ -509,6 +511,9 @@ struct cl_dlight_t
 	int noshadow;
 
 	GLuint depth;
+
+	GLuint depthcube;
+	bool cubeshadow;
 
 	// spotlight specific:
 	float cone_size;

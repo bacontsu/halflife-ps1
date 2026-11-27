@@ -113,25 +113,104 @@ char decal_fp[] =
 	"	gl_FragColor = vec4(vec3(0.498) * (1.0 - fog) + color.rgb * fog, color.a);\n"
 	"}\n";
 
-// Projective spotlight with 5-tap PCF shadow mapping.
+// Projective spotlight with a 3x3 PCF shadow map.
 // Texture coordinates come from fixed function eye-linear texgen.
+// One shadow map texel is 1/DEPTHMAP_RESOLUTION in the projected coordinate space,
+// shadowsize scales the filter radius in texels.
 char shadow_fp[] =
 	"#version 120\n"
 	"uniform sampler2D spotlighttex;\n"
 	"uniform sampler1D attenuationtex;\n"
 	"uniform sampler2DShadow shadowmap;\n"
+	"uniform float shadowsize;\n"
 	"void main()\n"
 	"{\n"
 	"	vec3 coord = gl_TexCoord[2].xyz / gl_TexCoord[2].w;\n"
-	"	float shadow = shadow2D(shadowmap, coord).r;\n"
-	"	shadow += shadow2D(shadowmap, coord + vec3(0.0, -0.00390625, 0.0)).r;\n"
-	"	shadow += shadow2D(shadowmap, coord + vec3(-0.00390625, 0.0, 0.0)).r;\n"
-	"	shadow += shadow2D(shadowmap, coord + vec3(0.00390625, 0.0, 0.0)).r;\n"
-	"	shadow += shadow2D(shadowmap, coord + vec3(0.0, 0.00390625, 0.0)).r;\n"
-	"	shadow *= 0.2;\n"
+	"	float flStep = shadowsize / 256.0;\n"
+	"	float shadow = 0.0;\n"
+	"	for (int y = -1; y <= 1; y++)\n"
+	"	{\n"
+	"		for (int x = -1; x <= 1; x++)\n"
+	"			shadow += shadow2D(shadowmap, coord + vec3(flStep * float(x), flStep * float(y), 0.0)).r;\n"
+	"	}\n"
+	"	shadow /= 9.0;\n"
 	"	vec4 color = texture2DProj(spotlighttex, gl_TexCoord[0]) * shadow;\n"
 	"	color *= texture1DProj(attenuationtex, gl_TexCoord[1]);\n"
 	"	gl_FragColor = vec4(gl_Color.rgb * color.rgb, 1.0);\n"
+	"}\n";
+
+// Point lights sample their 3D attenuation texture with eye linear texgen, so the
+// texture coordinate directly encodes the fragment position relative to the light:
+// (coord - 0.5) * radius * 2 is the world space offset from the light origin.
+// That offset is also the lookup direction into the cube shadow map, which means the
+// vertex stage can stay fixed function.
+// The shadow map renders use an infinite far plane (same projection as the spot lights),
+// so a stored depth of d maps back to a distance of 1 / (1 - d).
+char pointshadow_fp[] =
+	"#version 120\n"
+	"uniform sampler3D attenuationtex;\n"
+	"uniform samplerCube shadowcube;\n"
+	"uniform float lightradius;\n"
+	"uniform float shadowbias;\n"
+	"uniform float shadowfilter;\n"
+	"uniform float shadowsoftness;\n"
+	"uniform float shadowres;\n"
+	"float SampleShadow(vec3 rel)\n"
+	"{\n"
+	"	float axis = max(max(abs(rel.x), abs(rel.y)), abs(rel.z));\n"
+	"	float dist = axis * lightradius * 2.0;\n"
+	"	float depth = textureCube(shadowcube, rel).r;\n"
+	"	float occluder = 1.0 / max(1.0 - depth, 0.000001);\n"
+	"	return (dist - shadowbias <= occluder) ? 1.0 : 0.0;\n"
+	"}\n"
+	// Face tangent basis, so the filter kernel can be offset in cube map texel space
+	// instead of screen space. Matches the cube map face layout from the spec.
+	"void FaceAxes(vec3 rel, out vec3 axisU, out vec3 axisV)\n"
+	"{\n"
+	"	vec3 a = abs(rel);\n"
+	"	if (a.x >= a.y && a.x >= a.z)\n"
+	"	{\n"
+	"		axisU = vec3(0.0, 0.0, rel.x > 0.0 ? -1.0 : 1.0);\n"
+	"		axisV = vec3(0.0, -1.0, 0.0);\n"
+	"	}\n"
+	"	else if (a.y >= a.z)\n"
+	"	{\n"
+	"		axisU = vec3(1.0, 0.0, 0.0);\n"
+	"		axisV = vec3(0.0, 0.0, rel.y > 0.0 ? 1.0 : -1.0);\n"
+	"	}\n"
+	"	else\n"
+	"	{\n"
+	"		axisU = vec3(rel.z > 0.0 ? 1.0 : -1.0, 0.0, 0.0);\n"
+	"		axisV = vec3(0.0, -1.0, 0.0);\n"
+	"	}\n"
+	"}\n"
+	"void main()\n"
+	"{\n"
+	"	vec3 coord = gl_TexCoord[0].xyz;\n"
+	"	vec3 rel = coord - 0.5;\n"
+	"	float shadow;\n"
+	"	if (shadowfilter > 0.5)\n"
+	"	{\n"
+	"		vec3 axisU, axisV;\n"
+	"		FaceAxes(rel, axisU, axisV);\n"
+	"		float axis = max(max(abs(rel.x), abs(rel.y)), abs(rel.z));\n"
+	"		float flStep = axis * (2.0 / shadowres) * shadowsoftness;\n"
+	"		vec3 stepU = axisU * flStep;\n"
+	"		vec3 stepV = axisV * flStep;\n"
+	"		shadow = 0.0;\n"
+	"		for (int y = -1; y <= 1; y++)\n"
+	"		{\n"
+	"			for (int x = -1; x <= 1; x++)\n"
+	"				shadow += SampleShadow(rel + stepU * float(x) + stepV * float(y));\n"
+	"		}\n"
+	"		shadow /= 9.0;\n"
+	"	}\n"
+	"	else\n"
+	"	{\n"
+	"		shadow = SampleShadow(rel);\n"
+	"	}\n"
+	"	vec3 atten = texture3D(attenuationtex, coord).rgb;\n"
+	"	gl_FragColor = vec4(gl_Color.rgb * atten * shadow, 1.0);\n"
 	"}\n";
 
 //===========================================
@@ -216,6 +295,11 @@ void CBSPRenderer::Init()
 	{
 		m_bShadowSupport = true;
 		m_bDontPromptShadow = true;
+	}
+
+	if ((ExtensionSupported("GL_ARB_texture_cube_map") || ExtensionSupported("GL_EXT_texture_cube_map") || ExtensionSupported("GL_NV_texture_cube_map")) && !ExtensionSupported("PARANOIA_HACKS_V1"))
+	{
+		m_bCubeShadowSupport = true;
 	}
 
 	if (!ExtensionSupported("PARANOIA_HACKS_V1"))
@@ -338,6 +422,14 @@ void CBSPRenderer::Init()
 	m_pCvarRadialFog = CVAR_CREATE("te_radialfog", "1", 0);
 	m_pCvarPCFShadows = CVAR_CREATE("te_shadows_filter", "1", FCVAR_ARCHIVE);
 	m_pCvarShadows = CVAR_CREATE("te_shadows", "1", FCVAR_ARCHIVE);
+	// Maximum amount of point lights that get a cube shadow map per frame.
+	// Each one costs six extra shadow renders, so keep this low on slow hardware.
+	m_pCvarPointShadows = CVAR_CREATE("te_shadows_point", "2", FCVAR_ARCHIVE);
+	// Depth bias multiplier for the point light shadow test. Raise it if a surface
+	// shadows itself, lower it if a shadow looks like it is pulled away from its caster.
+	m_pCvarShadowBias = CVAR_CREATE("te_shadows_bias", "1", FCVAR_ARCHIVE);
+	// PCF filter radius in shadow map texels. 0 = hard edges, ~1-2 = soft edges.
+	m_pCvarShadowSoftness = CVAR_CREATE("te_shadows_softness", "1.5", FCVAR_ARCHIVE);
 
 	//
 	// Load shaders
@@ -364,6 +456,23 @@ void CBSPRenderer::Init()
 	m_decalShader.Bind();
 	m_decalShader.SetUniform1i(m_decalShader.GetUniform("texture0"), 0);
 	CGLSLShader::Unbind();
+
+	if (m_bCubeShadowSupport && m_bShadowSupport)
+	{
+		if (!m_pointShadowShader.CreateProgram("pointshadow", nullptr, pointshadow_fp))
+		{
+			// Point light shadows are shader driven, disable them without killing the rest
+			m_bCubeShadowSupport = false;
+		}
+		else
+		{
+			m_pointShadowShader.Bind();
+			m_pointShadowShader.SetUniform1i(m_pointShadowShader.GetUniform("attenuationtex"), 0);
+			m_pointShadowShader.SetUniform1i(m_pointShadowShader.GetUniform("shadowcube"), 1);
+			m_pointShadowShader.SetUniform1f(m_pointShadowShader.GetUniform("shadowres"), (float)SHADOWCUBE_RESOLUTION);
+			CGLSLShader::Unbind();
+		}
+	}
 
 	if (!m_bShadowPCFSupport)
 		return;
@@ -436,6 +545,8 @@ void CBSPRenderer::VidInit()
 			}
 		}
 	}
+
+	FreeShadowCubeMaps();
 
 	// Clear all lightstyles.
 	ClearLightStyleValues();
@@ -890,6 +1001,13 @@ void CBSPRenderer::SetupPreFrame(ref_params_t* pparams)
 	// Get the leaf we're on
 	m_pWorld = IEngineStudio.GetModelByIndex(1);
 	m_pViewLeaf = Mod_PointInLeaf(pparams->vieworg, m_pWorld);
+
+	// Point light shadow maps are picked from the viewer position
+	VectorCopy(pparams->vieworg, m_vShadowViewOrigin);
+
+	// Cube shadow maps are rebuilt every frame, make sure no light keeps a stale one
+	for (int i = 0; i < MAX_DYNLIGHTS; i++)
+		m_pDynLights[i].cubeshadow = false;
 
 	// Ensure proper shadow maps
 	SetupSpotlightVis();
@@ -4848,6 +4966,8 @@ void CBSPRenderer::SetupDynLight()
 	glBlendFunc(GL_ONE, GL_ONE);
 	glColor3fv(m_pCurrentDynLight->color);
 
+	m_bLightCubeShadow = false;
+
 	SetTexEnvs(ENVSTATE_REPLACE, ENVSTATE_MUL_PREV_CONST);
 
 	// 3d attenuation texture
@@ -4874,6 +4994,22 @@ void CBSPRenderer::SetupDynLight()
 	// light color (bind dummy texture)
 	glActiveTextureARB(GL_TEXTURE1_ARB);
 	Bind2DTexture(GL_TEXTURE1_ARB, m_iLightDummy);
+
+	if (m_pCurrentDynLight->cubeshadow)
+	{
+		// Point light shadow map. The shader samples the 3D attenuation texture on unit 0
+		// and the cube depth map on unit 1, the vertex stage stays fixed function.
+		glEnable(GL_TEXTURE_CUBE_MAP);
+		glBindTexture(GL_TEXTURE_CUBE_MAP, m_pCurrentDynLight->depthcube);
+
+		m_bLightCubeShadow = true;
+
+		m_pointShadowShader.Bind();
+		m_pointShadowShader.SetUniform1f(m_pointShadowShader.GetUniform("lightradius"), m_pCurrentDynLight->radius);
+		m_pointShadowShader.SetUniform1f(m_pointShadowShader.GetUniform("shadowbias"), (0.35f + (m_pCurrentDynLight->radius * 0.0015f)) * m_pCvarShadowBias->value);
+		m_pointShadowShader.SetUniform1f(m_pointShadowShader.GetUniform("shadowsoftness"), m_pCvarShadowSoftness->value);
+		m_pointShadowShader.SetUniform1f(m_pointShadowShader.GetUniform("shadowfilter"), (m_pCvarPCFShadows->value >= 1) ? 1.0f : 0.0f);
+	}
 }
 
 /*
@@ -4884,6 +5020,16 @@ FinishDynLight
 */
 void CBSPRenderer::FinishDynLight()
 {
+	if (m_bLightCubeShadow)
+	{
+		CGLSLShader::Unbind();
+
+		glActiveTextureARB(GL_TEXTURE1_ARB);
+		glDisable(GL_TEXTURE_CUBE_MAP);
+
+		m_bLightCubeShadow = false;
+	}
+
 	glActiveTextureARB(GL_TEXTURE0_ARB);
 	glDisable(GL_TEXTURE_3D);
 	glEnable(GL_TEXTURE_2D);
@@ -5030,6 +5176,7 @@ void CBSPRenderer::SetupSpotLight()
 		if (m_pCvarPCFShadows->value >= 1 && m_bShadowPCFSupport)
 		{
 			m_shadowShader.Bind();
+			m_shadowShader.SetUniform1f(m_shadowShader.GetUniform("shadowsize"), m_pCvarShadowSoftness->value);
 		}
 	}
 }
@@ -5902,7 +6049,344 @@ void CBSPRenderer::DrawShadowPasses()
 		m_pCurrentDynLight = dl;
 		CreateShadowMap();
 	}
+
+	// Point lights use a cube depth map instead of a projected one
+	CreatePointShadowMaps();
+
 	R_RestoreGLStates();
+}
+
+/*
+====================
+CreatePointShadowMaps
+
+====================
+*/
+void CBSPRenderer::CreatePointShadowMaps()
+{
+	if (!m_bCubeShadowSupport)
+		return;
+
+	int iMaxLights = (int)m_pCvarPointShadows->value;
+
+	if (iMaxLights < 1)
+		return;
+
+	if (iMaxLights > MAX_POINTSHADOW_MAPS)
+		iMaxLights = MAX_POINTSHADOW_MAPS;
+
+	struct pointshadow_t
+	{
+		cl_dlight_t* pLight;
+		float flDistance;
+	};
+
+	pointshadow_t pClosest[MAX_POINTSHADOW_MAPS];
+	int iNumClosest = 0;
+
+	float flTime = gEngfuncs.GetClientTime();
+
+	for (int i = 0; i < MAX_DYNLIGHTS; i++)
+	{
+		cl_dlight_t* pLight = &m_pDynLights[i];
+
+		if (pLight->die < flTime || (pLight->radius == 0.0f) || (pLight->cone_size != 0.0f) || (pLight->noshadow != 0))
+			continue;
+
+		float flDistance = (pLight->origin - m_vShadowViewOrigin).Length();
+
+		// Keep the lights closest to the viewer, everything else isn't worth six extra renders
+		int iPos = iNumClosest;
+		while (iPos > 0 && pClosest[iPos - 1].flDistance > flDistance)
+			iPos--;
+
+		if (iPos >= iMaxLights)
+			continue;
+
+		int iLast = iNumClosest;
+
+		if (iLast >= iMaxLights)
+			iLast = iMaxLights - 1;
+
+		for (int j = iLast; j > iPos; j--)
+			pClosest[j] = pClosest[j - 1];
+
+		pClosest[iPos].pLight = pLight;
+		pClosest[iPos].flDistance = flDistance;
+
+		if (iNumClosest < iMaxLights)
+			iNumClosest++;
+	}
+
+	for (int i = 0; i < iNumClosest; i++)
+	{
+		if (!m_bCubeShadowSupport)
+			break;
+
+		m_pCurrentDynLight = pClosest[i].pLight;
+		m_vCurDLightOrigin = m_pCurrentDynLight->origin;
+
+		GLuint uiCubeMap = GetShadowCubeMap(i);
+
+		if (uiCubeMap == 0u)
+			continue;
+
+		CreatePointShadowCube(uiCubeMap);
+
+		m_pCurrentDynLight->depthcube = uiCubeMap;
+		m_pCurrentDynLight->cubeshadow = true;
+	}
+}
+
+/*
+====================
+GetShadowCubeMap
+
+====================
+*/
+GLuint CBSPRenderer::GetShadowCubeMap(int index)
+{
+	if (index < 0 || index >= MAX_POINTSHADOW_MAPS)
+		return 0;
+
+	if (m_puiShadowCubeMaps[index] != 0u)
+		return m_puiShadowCubeMaps[index];
+
+	// Ignore errors from anything that happened before this point
+	while (glGetError() != GL_NO_ERROR)
+	{
+	}
+
+	GLuint uiTexture = current_ext_texture_id;
+	current_ext_texture_id++;
+
+	glActiveTextureARB(GL_TEXTURE0_ARB);
+
+	int iCurrentBinding;
+	glGetIntegerv(GL_TEXTURE_BINDING_CUBE_MAP, &iCurrentBinding);
+
+	glBindTexture(GL_TEXTURE_CUBE_MAP, uiTexture);
+
+	for (int i = 0; i < 6; i++)
+		glTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + i, 0, GL_DEPTH_COMPONENT32, SHADOWCUBE_RESOLUTION, SHADOWCUBE_RESOLUTION, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_BYTE, nullptr);
+
+	glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+	glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+	glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	// The point light shader does its own depth comparison, so no shadow sampler is used
+	glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_COMPARE_MODE_ARB, GL_NONE);
+	glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_DEPTH_TEXTURE_MODE_ARB, GL_LUMINANCE);
+
+	glBindTexture(GL_TEXTURE_CUBE_MAP, iCurrentBinding);
+
+	if (glGetError() != GL_NO_ERROR)
+	{
+		// No depth cube textures on this hardware
+		glDeleteTextures(1, &uiTexture);
+		m_bCubeShadowSupport = false;
+		return 0;
+	}
+
+	m_puiShadowCubeMaps[index] = uiTexture;
+	return uiTexture;
+}
+
+/*
+====================
+FreeShadowCubeMaps
+
+====================
+*/
+void CBSPRenderer::FreeShadowCubeMaps()
+{
+	for (int i = 0; i < MAX_POINTSHADOW_MAPS; i++)
+	{
+		if (m_puiShadowCubeMaps[i] != 0u)
+		{
+			glDeleteTextures(1, &m_puiShadowCubeMaps[i]);
+			m_puiShadowCubeMaps[i] = 0;
+		}
+	}
+}
+
+/*
+====================
+CreatePointShadowCube
+
+====================
+*/
+void CBSPRenderer::CreatePointShadowCube(GLuint cubemap)
+{
+	static const Vector vFaceForward[6] =
+	{
+		Vector(1.0f, 0.0f, 0.0f),
+		Vector(-1.0f, 0.0f, 0.0f),
+		Vector(0.0f, 1.0f, 0.0f),
+		Vector(0.0f, -1.0f, 0.0f),
+		Vector(0.0f, 0.0f, 1.0f),
+		Vector(0.0f, 0.0f, -1.0f)
+	};
+
+	// Up vector that makes the rendered face match the cube map face layout
+	static const Vector vFaceUp[6] =
+	{
+		Vector(0.0f, -1.0f, 0.0f),
+		Vector(0.0f, -1.0f, 0.0f),
+		Vector(0.0f, 0.0f, 1.0f),
+		Vector(0.0f, 0.0f, -1.0f),
+		Vector(0.0f, -1.0f, 0.0f),
+		Vector(0.0f, -1.0f, 0.0f)
+	};
+
+	// Angles used by the software frustum culling of each face
+	static const Vector vFaceAngles[6] =
+	{
+		Vector(0.0f, 0.0f, 0.0f),
+		Vector(0.0f, 180.0f, 0.0f),
+		Vector(0.0f, 90.0f, 0.0f),
+		Vector(0.0f, 270.0f, 0.0f),
+		Vector(-90.0f, 0.0f, 0.0f),
+		Vector(90.0f, 0.0f, 0.0f)
+	};
+
+	float flProj[16];
+	float flModel[16];
+
+	// Doing this otherwise fucks shit up
+	glGetFloatv(GL_PROJECTION_MATRIX, flProj);
+	glGetFloatv(GL_MODELVIEW_MATRIX, flModel);
+
+	// Make sure the surfaces around the light are marked visible, the cube map would be
+	// empty otherwise when the light is outside of the viewer's PVS
+	mleaf_t* pLeaf = Mod_PointInLeaf(m_pCurrentDynLight->origin, m_pWorld);
+	R_MarkLeaves(pLeaf);
+
+	// Ahh I love polygonoffset
+	glPolygonOffset(5, 0);
+	glEnable(GL_POLYGON_OFFSET_FILL);
+
+	glColorMask(GL_ZERO, GL_ZERO, GL_ZERO, GL_ZERO);
+
+	glCullFace(GL_FRONT);
+	glDisable(GL_BLEND);
+	glDisable(GL_FOG);
+	glShadeModel(GL_FLAT);
+
+	glViewport(GL_ZERO, GL_ZERO, SHADOWCUBE_RESOLUTION, SHADOWCUBE_RESOLUTION);
+
+	// Every face is rendered into the same corner of the frame buffer, keep clears cheap
+	glEnable(GL_SCISSOR_TEST);
+	glScissor(GL_ZERO, GL_ZERO, SHADOWCUBE_RESOLUTION, SHADOWCUBE_RESOLUTION);
+
+	// Disable texturing
+	SetTexEnvs(ENVSTATE_OFF, ENVSTATE_OFF, ENVSTATE_OFF, ENVSTATE_OFF);
+	glActiveTextureARB(GL_TEXTURE0_ARB);
+
+	// 90 degree faces with an infinite far plane, same as the spot light shadow maps
+	float flFrustum[] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, -1, -1, 0, 0, -2, 0};
+
+	glMatrixMode(GL_PROJECTION);
+	glLoadIdentity();
+	glMultMatrixf(flFrustum);
+
+	glMatrixMode(GL_MODELVIEW);
+
+	glActiveTextureARB(GL_TEXTURE0_ARB);
+	glBindTexture(GL_TEXTURE_CUBE_MAP, cubemap);
+
+	bool bFailed = false;
+
+	for (int i = 0; i < 6; i++)
+	{
+		const Vector& vForward = vFaceForward[i];
+		Vector vTarget = m_pCurrentDynLight->origin + vForward;
+
+		glLoadIdentity();
+		MyLookAt(m_pCurrentDynLight->origin[0], m_pCurrentDynLight->origin[1], m_pCurrentDynLight->origin[2],
+			vTarget[0], vTarget[1], vTarget[2],
+			vFaceUp[i][0], vFaceUp[i][1], vFaceUp[i][2]);
+
+		// Color writes are masked out, so only the depth buffer needs a clear
+		glClear(GL_DEPTH_BUFFER_BIT);
+
+		DrawWorldSolidInternal(vFaceAngles[i], 90.0f, m_pCurrentDynLight->radius);
+		DrawShadowEntities();
+
+		// Isolate the copy from any error the scene drawing may have left behind
+		while (glGetError() != GL_NO_ERROR)
+		{
+		}
+
+		// Save Depth Buffer
+		glCopyTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + i, 0, GL_DEPTH_COMPONENT32, 0, 0, SHADOWCUBE_RESOLUTION, SHADOWCUBE_RESOLUTION, 0);
+
+		// Some drivers can't copy the depth buffer into a cube map face
+		GLenum uiError = glGetError();
+
+		if (uiError != GL_NO_ERROR)
+		{
+			gEngfuncs.Con_Printf("Point light shadow map face %i copy failed with GL error 0x%X\n", i, (unsigned int)uiError);
+			bFailed = true;
+			break;
+		}
+	}
+
+	glDisable(GL_SCISSOR_TEST);
+
+	glViewport(GL_ZERO, GL_ZERO, ScreenWidth, ScreenHeight);
+	glColorMask(GL_ONE, GL_ONE, GL_ONE, GL_ONE);
+
+	glDisable(GL_POLYGON_OFFSET_FILL);
+
+	glMatrixMode(GL_PROJECTION);
+	glLoadMatrixf(flProj);
+
+	glMatrixMode(GL_MODELVIEW);
+	glLoadMatrixf(flModel);
+
+	if (bFailed)
+	{
+		gEngfuncs.Con_Printf("ERROR! Failed to render point light shadow maps on this hardware! Point light shadows will remain disabled.\n");
+
+		m_bCubeShadowSupport = false;
+		FreeShadowCubeMaps();
+	}
+}
+
+/*
+====================
+DrawShadowScene
+
+====================
+*/
+void CBSPRenderer::DrawShadowScene()
+{
+	DrawWorldSolid();
+	DrawShadowEntities();
+}
+
+/*
+====================
+DrawShadowEntities
+
+====================
+*/
+void CBSPRenderer::DrawShadowEntities()
+{
+	for (int i = 0; i < m_iNumRenderEntities; i++)
+	{
+		if (m_pRenderEntities[i]->model->type != mod_studio)
+			continue;
+
+		if (m_pRenderEntities[i]->player == 0)
+		{
+			g_StudioRenderer.m_pCurrentEntity = gBSPRenderer.m_pRenderEntities[i];
+			g_StudioRenderer.StudioDrawModelSolid();
+		}
+	}
+
+	gPropManager.RenderPropsSolid();
 }
 
 /*
@@ -5959,21 +6443,7 @@ void CBSPRenderer::CreateShadowMap()
 	glLoadIdentity();
 	MyLookAt(m_pCurrentDynLight->origin[0], m_pCurrentDynLight->origin[1], m_pCurrentDynLight->origin[2], vTarget[0], vTarget[1], vTarget[2], 0, 0, (bReversed != 0) ? -1 : 1);
 
-	DrawWorldSolid();
-
-	for (int i = 0; i < m_iNumRenderEntities; i++)
-	{
-		if (m_pRenderEntities[i]->model->type != mod_studio)
-			continue;
-
-		if (m_pRenderEntities[i]->player == 0)
-		{
-			g_StudioRenderer.m_pCurrentEntity = gBSPRenderer.m_pRenderEntities[i];
-			g_StudioRenderer.StudioDrawModelSolid();
-		}
-	}
-
-	gPropManager.RenderPropsSolid();
+	DrawShadowScene();
 
 	// Save Depth Buffer
 	glBindTexture(GL_TEXTURE_2D, m_pCurrentDynLight->depth);
@@ -5999,8 +6469,19 @@ DrawWorldSolid
 */
 void CBSPRenderer::DrawWorldSolid()
 {
-	gHUD.viewFrustum.SetFrustum(m_pCurrentDynLight->angles, m_pCurrentDynLight->origin, m_pCurrentDynLight->cone_size, m_pCurrentDynLight->radius);
-	VectorCopy(m_pCurrentDynLight->angles, m_vViewAngles);
+	DrawWorldSolidInternal(m_pCurrentDynLight->angles, m_pCurrentDynLight->cone_size, m_pCurrentDynLight->radius);
+}
+
+/*
+====================
+DrawWorldSolidInternal
+
+====================
+*/
+void CBSPRenderer::DrawWorldSolidInternal(Vector vAngles, float flFOV, float flFarDist)
+{
+	gHUD.viewFrustum.SetFrustum(vAngles, m_pCurrentDynLight->origin, flFOV, flFarDist);
+	VectorCopy(vAngles, m_vViewAngles);
 	VectorCopy(m_pCurrentDynLight->origin, m_vRenderOrigin);
 	m_pWorld = IEngineStudio.GetModelByIndex(1);
 
