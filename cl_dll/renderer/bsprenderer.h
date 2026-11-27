@@ -88,6 +88,12 @@ public:
 	void SetDynLightBBox();
 	void SetupSpotLight();
 	void FinishSpotLight();
+	void SetupDynLightShader(bool bSpot);
+	void FinishDynLightShader();
+	void LoadMaterials();
+	GLuint LoadMaterialTexture(const std::string& strPath);
+	GLuint LoadMaterialFile(const std::string& strPath);
+	void BindSurfaceMaterial(msurface_t* surf);
 	bool LightCanShadow();
 	int CullDynLightBBox(Vector mins, Vector maxs);
 
@@ -224,6 +230,10 @@ public:
 	bool m_bShadowSupport;
 	bool m_bShadowPCFSupport;
 	bool m_bCubeShadowSupport;
+	bool m_bDynLightShader;
+	bool m_bDynLightShaderActive;
+	bool m_bLightBumpPass;
+	bool m_bMaterialsLoaded;
 	bool m_bSpecialFog;
 	bool m_bGotAdditional;
 
@@ -258,6 +268,10 @@ public:
 	cvar_t* m_pCvarPointShadows;
 	cvar_t* m_pCvarShadowBias;
 	cvar_t* m_pCvarShadowSoftness;
+	cvar_t* m_pCvarBump;
+	cvar_t* m_pCvarSpecular;
+	cvar_t* m_pCvarSpecularPower;
+	cvar_t* m_pCvarLightShader;
 
 	Vector m_vDLightMins;
 	Vector m_vDLightMaxs;
@@ -318,10 +332,24 @@ public:
 	CGLSLShader m_fogShader;	// Fragment only
 	CGLSLShader m_shadowShader; // Fragment only
 	CGLSLShader m_pointShadowShader; // Fragment only
+	CGLSLShader m_dynLightShader;	// Vertex + fragment, point lights with bump and specular
+	CGLSLShader m_dynSpotShader;	// Vertex + fragment, spot lights with bump and specular
 	CGLSLShader m_decalShader;	// Fragment only
 
 	// Pool of cube depth maps used for point light shadows
 	GLuint m_puiShadowCubeMaps[MAX_POINTSHADOW_MAPS];
+
+	GLuint m_iDefaultNormalMap;
+	GLuint m_iDefaultGlossMap;
+	GLuint m_iDefaultShadowCube;
+	GLuint m_iDefaultShadowMap;
+
+	int m_iMaterialNormalUnit;
+	int m_iMaterialGlossUnit;
+
+	float m_flSpotLightMatrix[16];
+
+	std::unordered_map<std::string, Material> m_mapMaterials;
 
 	PFNGLCLIENTACTIVETEXTUREARBPROC glClientActiveTextureARB;
 	PFNGLACTIVETEXTUREARBPROC glActiveTextureARB;

@@ -19,6 +19,10 @@ Extended and/or recoded by Andrew Lucas
 #include "hud.h"
 #include "cl_util.h"
 
+#define STB_IMAGE_IMPLEMENTATION
+#define STBI_NO_STDIO
+#include "stb_image.h"
+
 #include "const.h"
 #include "studio.h"
 #include "entity_state.h"
@@ -211,6 +215,203 @@ char pointshadow_fp[] =
 	"	}\n"
 	"	vec3 atten = texture3D(attenuationtex, coord).rgb;\n"
 	"	gl_FragColor = vec4(gl_Color.rgb * atten * shadow, 1.0);\n"
+	"}\n";
+
+// unit 0: 3D attenuation texture, texgen S/T/R holds (worldpos - lightpos) / (2 * radius) + 0.5
+// unit 1: gloss map, its texture coordinates carry the diffuse UV
+// unit 2: cube shadow map
+// unit 3: normal map, its texture coordinates carry the world space vertex normal
+char dynlight_fp[] =
+	"#version 120\n"
+	"uniform sampler3D attenuationtex;\n"
+	"uniform sampler2D glossmap;\n"
+	"uniform samplerCube shadowcube;\n"
+	"uniform sampler2D normalmap;\n"
+	"uniform vec3 lightpos;\n"
+	"uniform vec3 campos;\n"
+	"uniform float lightradius;\n"
+	"uniform float shadowbias;\n"
+	"uniform float shadowsoftness;\n"
+	"uniform float shadowres;\n"
+	"uniform float shadowfilter;\n"
+	"uniform float specularpower;\n"
+	"uniform float specularscale;\n"
+	"uniform float usebump;\n"
+	"float SampleShadow(vec3 rel)\n"
+	"{\n"
+	"	float axis = max(max(abs(rel.x), abs(rel.y)), abs(rel.z));\n"
+	"	float dist = axis * lightradius * 2.0;\n"
+	"	float depth = textureCube(shadowcube, rel).r;\n"
+	"	float occluder = 1.0 / max(1.0 - depth, 0.000001);\n"
+	"	float flBias = shadowbias + dist * (2.0 / shadowres) * shadowsoftness * 1.5;\n"
+	"	return (dist - flBias <= occluder) ? 1.0 : 0.0;\n"
+	"}\n"
+	"void FaceAxes(vec3 rel, out vec3 axisU, out vec3 axisV)\n"
+	"{\n"
+	"	vec3 a = abs(rel);\n"
+	"	if (a.x >= a.y && a.x >= a.z)\n"
+	"	{\n"
+	"		axisU = vec3(0.0, 0.0, rel.x > 0.0 ? -1.0 : 1.0);\n"
+	"		axisV = vec3(0.0, -1.0, 0.0);\n"
+	"	}\n"
+	"	else if (a.y >= a.z)\n"
+	"	{\n"
+	"		axisU = vec3(1.0, 0.0, 0.0);\n"
+	"		axisV = vec3(0.0, 0.0, rel.y > 0.0 ? 1.0 : -1.0);\n"
+	"	}\n"
+	"	else\n"
+	"	{\n"
+	"		axisU = vec3(rel.z > 0.0 ? 1.0 : -1.0, 0.0, 0.0);\n"
+	"		axisV = vec3(0.0, -1.0, 0.0);\n"
+	"	}\n"
+	"}\n"
+	"vec3 BumpNormal(vec3 worldpos, vec2 uv)\n"
+	"{\n"
+	"	vec3 N = normalize(gl_TexCoord[3].xyz);\n"
+	"	if (usebump < 0.5)\n"
+	"		return N;\n"
+	"	vec3 dp2perp = cross(dFdy(worldpos), N);\n"
+	"	vec3 dp1perp = cross(N, dFdx(worldpos));\n"
+	"	vec2 duv1 = dFdx(uv);\n"
+	"	vec2 duv2 = dFdy(uv);\n"
+	"	vec3 T = dp2perp * duv1.x + dp1perp * duv2.x;\n"
+	"	vec3 B = dp2perp * duv1.y + dp1perp * duv2.y;\n"
+	"	float flMax = max(dot(T, T), dot(B, B));\n"
+	"	if (flMax < 0.0000001)\n"
+	"		return N;\n"
+	"	float invmax = inversesqrt(flMax);\n"
+	"	mat3 tbn = mat3(T * invmax, B * invmax, N);\n"
+	"	vec3 nmap = texture2D(normalmap, uv).xyz;\n"
+	"	if (dot(nmap, nmap) < 0.01)\n"
+	"		return N;\n"
+	"	return normalize(tbn * (nmap * 2.0 - 1.0));\n"
+	"}\n"
+	"void main()\n"
+	"{\n"
+	"	vec3 coord = gl_TexCoord[0].xyz;\n"
+	"	vec3 rel = coord - 0.5;\n"
+	"	vec3 worldrel = rel * (lightradius * 2.0);\n"
+	"	vec3 worldpos = lightpos + worldrel;\n"
+	"	vec2 uv = gl_TexCoord[1].xy;\n"
+	"	vec3 N = BumpNormal(worldpos, uv);\n"
+	"	vec3 L = normalize(-worldrel);\n"
+	"	float flGloss = texture2D(glossmap, uv).r;\n"
+	"	float flSpec = 0.0;\n"
+	"	if (flGloss > 0.0 && specularscale > 0.0)\n"
+	"	{\n"
+	"		vec3 H = normalize(L + normalize(campos - worldpos));\n"
+	"		flSpec = pow(max(dot(N, H), 0.0), specularpower) * flGloss * specularscale;\n"
+	"	}\n"
+	"	// Half lambert keeps the broad falloff the old attenuation only pass had while\n"
+	"	// still letting the bump show.\n"
+	"	// Half lambert with a lift, so the overall brightness stays close to the old\n"
+	"	// attenuation only pass instead of going dark and cold on us\n"
+	"	float flNDL = clamp((dot(N, L) * 0.5 + 0.5) * 1.5, 0.0, 1.0);\n"
+	"	float flDiffuse = flNDL + flSpec;\n"
+	"	float shadow;\n"
+	"	if (shadowfilter > 0.5)\n"
+	"	{\n"
+	"		vec3 axisU, axisV;\n"
+	"		FaceAxes(rel, axisU, axisV);\n"
+	"		float axis = max(max(abs(rel.x), abs(rel.y)), abs(rel.z));\n"
+	"		float flStep = axis * (2.0 / shadowres) * shadowsoftness;\n"
+	"		vec3 stepU = axisU * flStep;\n"
+	"		vec3 stepV = axisV * flStep;\n"
+	"		shadow = 0.0;\n"
+	"		for (int y = -1; y <= 1; y++)\n"
+	"		{\n"
+	"			for (int x = -1; x <= 1; x++)\n"
+	"				shadow += SampleShadow(rel + stepU * float(x) + stepV * float(y));\n"
+	"		}\n"
+	"		shadow /= 9.0;\n"
+	"	}\n"
+	"	else\n"
+	"	{\n"
+	"		shadow = SampleShadow(rel);\n"
+	"	}\n"
+	"	vec3 atten = texture3D(attenuationtex, coord).rgb;\n"
+	"	gl_FragColor = vec4(gl_Color.rgb * atten * shadow * flDiffuse, 1.0);\n"
+	"}\n";
+
+// Same for spot lights. The cookie, the shadow map and the axial distance all come from
+// the texture coordinates the fixed function path already generates, so the projection
+// stays identical to the working path. The world position is rebuilt from the light basis
+// only so the surface normal and the view vector can be dotted against the light.
+char dynspot_fp[] =
+	"#version 120\n"
+	"uniform sampler2D cookie;\n"
+	"uniform sampler2D normalmap;\n"
+	"uniform sampler2D glossmap;\n"
+	"uniform sampler2DShadow shadowmap;\n"
+	"uniform vec3 lightpos;\n"
+	"uniform vec3 spotx;\n"
+	"uniform vec3 spoty;\n"
+	"uniform vec3 spotz;\n"
+	"uniform vec3 campos;\n"
+	"uniform float lightradius;\n"
+	"uniform float spotflsize;\n"
+	"uniform float shadowsize;\n"
+	"uniform float specularpower;\n"
+	"uniform float specularscale;\n"
+	"uniform float usebump;\n"
+	"vec3 BumpNormal(vec3 worldpos, vec2 uv)\n"
+	"{\n"
+	"	vec3 N = normalize(gl_TexCoord[3].xyz);\n"
+	"	if (usebump < 0.5)\n"
+	"		return N;\n"
+	"	vec3 dp2perp = cross(dFdy(worldpos), N);\n"
+	"	vec3 dp1perp = cross(N, dFdx(worldpos));\n"
+	"	vec2 duv1 = dFdx(uv);\n"
+	"	vec2 duv2 = dFdy(uv);\n"
+	"	vec3 T = dp2perp * duv1.x + dp1perp * duv2.x;\n"
+	"	vec3 B = dp2perp * duv1.y + dp1perp * duv2.y;\n"
+	"	float flMax = max(dot(T, T), dot(B, B));\n"
+	"	if (flMax < 0.0000001)\n"
+	"		return N;\n"
+	"	float invmax = inversesqrt(flMax);\n"
+	"	mat3 tbn = mat3(T * invmax, B * invmax, N);\n"
+	"	vec3 nmap = texture2D(normalmap, uv).xyz;\n"
+	"	if (dot(nmap, nmap) < 0.01)\n"
+	"		return N;\n"
+	"	return normalize(tbn * (nmap * 2.0 - 1.0));\n"
+	"}\n"
+	"void main()\n"
+	"{\n"
+	"	vec4 coord = gl_TexCoord[0];\n"
+	"	float flAxial = coord.w;\n"
+	"	if (flAxial <= 0.0)\n"
+	"	{\n"
+	"		gl_FragColor = vec4(0.0);\n"
+	"		return;\n"
+	"	}\n"
+	"	vec2 proj = coord.xy / flAxial;\n"
+	"	vec2 ndc = proj * 2.0 - 1.0;\n"
+	"	vec3 worldpos = lightpos + spotx * (ndc.x * spotflsize * flAxial) + spoty * (ndc.y * spotflsize * flAxial) + spotz * flAxial;\n"
+	"	vec3 L = normalize(lightpos - worldpos);\n"
+	"	vec2 uv = gl_TexCoord[1].xy;\n"
+	"	vec3 N = BumpNormal(worldpos, uv);\n"
+	"	float flGloss = texture2D(glossmap, uv).r;\n"
+	"	float flSpec = 0.0;\n"
+	"	if (flGloss > 0.0 && specularscale > 0.0)\n"
+	"	{\n"
+	"		vec3 H = normalize(L + normalize(campos - worldpos));\n"
+	"		flSpec = pow(max(dot(N, H), 0.0), specularpower) * flGloss * specularscale;\n"
+	"	}\n"
+	"	vec3 sc = gl_TexCoord[2].xyz / gl_TexCoord[2].w;\n"
+	"	float flStep = shadowsize / 256.0;\n"
+	"	float shadow = 0.0;\n"
+	"	for (int y = -1; y <= 1; y++)\n"
+	"	{\n"
+	"		for (int x = -1; x <= 1; x++)\n"
+	"			shadow += shadow2D(shadowmap, sc + vec3(flStep * float(x), flStep * float(y), 0.0)).r;\n"
+	"	}\n"
+	"	shadow /= 9.0;\n"
+	"	float atten = clamp(1.0 - (flAxial * flAxial) / (lightradius * lightradius), 0.0, 1.0);\n"
+	"	// Half lambert with a lift, so the overall brightness stays close to the old\n"
+	"	// attenuation only pass instead of going dark and cold on us\n"
+	"	float flNDL = clamp((dot(N, L) * 0.5 + 0.5) * 1.5, 0.0, 1.0);\n"
+	"	vec3 lit = texture2D(cookie, proj).rgb * atten * shadow * (flNDL + flSpec);\n"
+	"	gl_FragColor = vec4(gl_Color.rgb * lit, 1.0);\n"
 	"}\n";
 
 //===========================================
@@ -430,6 +631,13 @@ void CBSPRenderer::Init()
 	m_pCvarShadowBias = CVAR_CREATE("te_shadows_bias", "1", FCVAR_ARCHIVE);
 	// PCF filter radius in shadow map texels. 0 = hard edges, ~1-2 = soft edges.
 	m_pCvarShadowSoftness = CVAR_CREATE("te_shadows_softness", "1.5", FCVAR_ARCHIVE);
+	// Per pixel bump mapping on dynamic lights
+	m_pCvarBump = CVAR_CREATE("te_bump", "1", FCVAR_ARCHIVE);
+	// Specular strength, 0 disables the gloss pass
+	m_pCvarSpecular = CVAR_CREATE("te_specular", "1", FCVAR_ARCHIVE);
+	m_pCvarSpecularPower = CVAR_CREATE("te_specular_power", "32", FCVAR_ARCHIVE);
+	// Set to 0 to fall back to the old fixed function dynamic light path
+	m_pCvarLightShader = CVAR_CREATE("te_lights_shader", "1", FCVAR_ARCHIVE);
 
 	//
 	// Load shaders
@@ -489,6 +697,41 @@ void CBSPRenderer::Init()
 	m_shadowShader.SetUniform1i(m_shadowShader.GetUniform("attenuationtex"), 1);
 	m_shadowShader.SetUniform1i(m_shadowShader.GetUniform("shadowmap"), 2);
 	CGLSLShader::Unbind();
+
+	// Bump and specular dynamic lights. The point light path needs cube maps for the
+	// shadow lookup and four texture units, the spot light path needs four as well.
+	if (m_iTUSupport >= 4 && m_bCubeShadowSupport && m_bShadowSupport)
+	{
+		if (m_dynLightShader.CreateProgram("dynlight", nullptr, dynlight_fp))
+		{
+			m_dynLightShader.Bind();
+			m_dynLightShader.SetUniform1i(m_dynLightShader.GetUniform("attenuationtex"), 0);
+			m_dynLightShader.SetUniform1i(m_dynLightShader.GetUniform("glossmap"), 1);
+			m_dynLightShader.SetUniform1i(m_dynLightShader.GetUniform("shadowcube"), 2);
+			m_dynLightShader.SetUniform1i(m_dynLightShader.GetUniform("normalmap"), 3);
+			m_dynLightShader.SetUniform1f(m_dynLightShader.GetUniform("shadowres"), (float)SHADOWCUBE_RESOLUTION);
+			CGLSLShader::Unbind();
+
+			if (m_dynSpotShader.CreateProgram("dynspot", nullptr, dynspot_fp))
+			{
+				m_dynSpotShader.Bind();
+				m_dynSpotShader.SetUniform1i(m_dynSpotShader.GetUniform("cookie"), 0);
+				m_dynSpotShader.SetUniform1i(m_dynSpotShader.GetUniform("glossmap"), 1);
+				m_dynSpotShader.SetUniform1i(m_dynSpotShader.GetUniform("shadowmap"), 2);
+				m_dynSpotShader.SetUniform1i(m_dynSpotShader.GetUniform("normalmap"), 3);
+				CGLSLShader::Unbind();
+
+				m_bDynLightShader = true;
+			}
+			else
+			{
+				m_dynLightShader.Free();
+			}
+		}
+	}
+
+	if (m_bDynLightShader)
+		gEngfuncs.Con_Printf("BSP Renderer: bump mapping and specular dynamic lights enabled.\n");
 
 	// Mark as contents_solid
 	m_dummyNode.contents = CONTENTS_SOLID;
@@ -716,26 +959,17 @@ void CBSPRenderer::GetRenderEnts()
 
 		if ((pEntity->curstate.effects & FL_ELIGHT) != 0)
 		{
-			// mlights are static
-			mlight_t* mlight = &m_pModelLights[m_iNumModelLights];
+			// Entity lights go through the dynamic light list, so the world gets them too
+			// (bump, specular and shadows). Studio models still see them, GetAdditionalLights
+			// turns every dynamic light into a model light.
+			cl_dlight_t* dlight = CL_AllocDLight(pEntity->index);
 
-			mlight->color.x = (float)pEntity->curstate.rendercolor.r / 255;
-			mlight->color.y = (float)pEntity->curstate.rendercolor.g / 255;
-			mlight->color.z = (float)pEntity->curstate.rendercolor.b / 255;
-			mlight->radius = pEntity->curstate.renderamt * 9.5;
-
-			mlight->origin = pEntity->origin;
-			mlight->mins.x = mlight->origin.x - mlight->radius;
-			mlight->mins.y = mlight->origin.y - mlight->radius;
-			mlight->mins.z = mlight->origin.z - mlight->radius;
-			mlight->maxs.x = mlight->origin.x + mlight->radius;
-			mlight->maxs.y = mlight->origin.y + mlight->radius;
-			mlight->maxs.z = mlight->origin.z + mlight->radius;
-
-			mlight->spotcos = 0;
-			mlight->flashlight = false;
-
-			m_iNumModelLights++;
+			dlight->color.x = (float)pEntity->curstate.rendercolor.r / 255;
+			dlight->color.y = (float)pEntity->curstate.rendercolor.g / 255;
+			dlight->color.z = (float)pEntity->curstate.rendercolor.b / 255;
+			dlight->radius = pEntity->curstate.renderamt * 9.5;
+			dlight->origin = pEntity->origin;
+			dlight->die = gEngfuncs.GetClientTime() + 1;
 			continue;
 		}
 
@@ -1139,6 +1373,8 @@ void CBSPRenderer::SetupRenderer()
 	UploadLightmaps();
 	LoadDetailTextures();
 	GenerateVertexArray();
+
+
 
 	InitSky();
 	RemoveSky();
@@ -1622,6 +1858,164 @@ void CBSPRenderer::CreateTextures()
 			}
 		}
 	}
+
+	//
+	// Fallback material textures
+	//
+	if (m_iDefaultNormalMap == 0u)
+	{
+		byte pFlatNormal[4] = {128, 128, 255, 255};
+		byte pBlackGloss[4] = {0, 0, 0, 255};
+		float flOne = 1.0f;
+
+		m_iDefaultNormalMap = current_ext_texture_id;
+		current_ext_texture_id++;
+		glBindTexture(GL_TEXTURE_2D, m_iDefaultNormalMap);
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, pFlatNormal);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+
+		m_iDefaultGlossMap = current_ext_texture_id;
+		current_ext_texture_id++;
+		glBindTexture(GL_TEXTURE_2D, m_iDefaultGlossMap);
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, pBlackGloss);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+
+		// Fully lit shadow maps, for lights that do not cast a shadow this frame
+		if (m_bShadowSupport)
+		{
+			m_iDefaultShadowMap = current_ext_texture_id;
+			current_ext_texture_id++;
+			glBindTexture(GL_TEXTURE_2D, m_iDefaultShadowMap);
+			glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT32, 1, 1, 0, GL_DEPTH_COMPONENT, GL_FLOAT, &flOne);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE_ARB, GL_COMPARE_R_TO_TEXTURE);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_FUNC_ARB, GL_LEQUAL);
+			glTexParameteri(GL_TEXTURE_2D, GL_DEPTH_TEXTURE_MODE_ARB, GL_INTENSITY);
+		}
+
+		if (m_bCubeShadowSupport)
+		{
+			m_iDefaultShadowCube = current_ext_texture_id;
+			current_ext_texture_id++;
+			glBindTexture(GL_TEXTURE_CUBE_MAP, m_iDefaultShadowCube);
+
+			for (int i = 0; i < 6; i++)
+				glTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + i, 0, GL_DEPTH_COMPONENT32, 1, 1, 0, GL_DEPTH_COMPONENT, GL_FLOAT, &flOne);
+
+			glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+			glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+			glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+			glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+			glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_COMPARE_MODE_ARB, GL_NONE);
+			glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_DEPTH_TEXTURE_MODE_ARB, GL_LUMINANCE);
+		}
+	}
+
+}
+
+/*
+====================
+LoadMaterials
+
+====================
+*/
+void CBSPRenderer::LoadMaterials()
+{
+	m_mapMaterials.clear();
+
+	// Look for gfx/textures/world/<texture>_normal and <texture>_gloss for every world
+	for (int i = 0; i < m_pWorld->numtextures; i++)
+	{
+		texture_t* pTexture = m_pWorld->textures[i];
+
+		if (pTexture == nullptr)
+			continue;
+
+		if (m_mapMaterials.find(pTexture->name) != m_mapMaterials.end())
+			continue;
+
+		const std::string strBase("gfx/textures/world/" + std::string(pTexture->name));
+
+		const GLuint uiNormalMap = LoadMaterialTexture(strBase + "_normal");
+		const GLuint uiGlossMap = LoadMaterialTexture(strBase + "_gloss");
+
+		if (uiNormalMap != 0u || uiGlossMap != 0u)
+			m_mapMaterials[pTexture->name] = Material(uiNormalMap, uiGlossMap);
+	}
+
+	if (!m_mapMaterials.empty())
+		gEngfuncs.Con_DPrintf("BSP Renderer: loaded %i bump/gloss materials.\n", (int)m_mapMaterials.size());
+}
+
+/*
+====================
+LoadMaterialTexture
+
+Loads a bump or gloss map into its own texture object. The shared texture loader keeps
+everything in one big pool and reusing it for these made the world lightmaps go black,
+so material maps live outside of it.
+====================
+*/
+GLuint CBSPRenderer::LoadMaterialTexture(const std::string& strPath)
+{
+	// stb handles every format, so just try the usual extensions in order
+	const char* szExtensions[] = {"dds", "tga", "png"};
+
+	for (int i = 0; i < 3; i++)
+	{
+		const GLuint uiTexture = LoadMaterialFile(strPath + "." + szExtensions[i]);
+
+		if (uiTexture != 0u)
+			return uiTexture;
+	}
+
+	return 0u;
+}
+
+/*
+====================
+LoadMaterialFile
+
+====================
+*/
+GLuint CBSPRenderer::LoadMaterialFile(const std::string& strPath)
+{
+	int iSize = 0;
+	byte* pFile = (byte*)gEngfuncs.COM_LoadFile(strPath.c_str(), 5, &iSize);
+
+	if (pFile == nullptr || iSize <= 0)
+		return 0u;
+
+	int iWidth = 0;
+	int iHeight = 0;
+	int iChannels = 0;
+
+	// Flip like the rest of the renderer's textures so the bump maps line up with the
+	// diffuse maps the engine loads
+	stbi_set_flip_vertically_on_load(1);
+
+	stbi_uc* pPixels = stbi_load_from_memory(pFile, iSize, &iWidth, &iHeight, &iChannels, 4);
+	gEngfuncs.COM_FreeFile(pFile);
+
+	if (pPixels == nullptr || iWidth <= 0 || iHeight <= 0)
+		return 0u;
+
+	const GLuint uiTexture = current_ext_texture_id;
+	current_ext_texture_id++;
+
+	glBindTexture(GL_TEXTURE_2D, uiTexture);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, iWidth, iHeight, 0, GL_RGBA, GL_UNSIGNED_BYTE, pPixels);
+
+	stbi_image_free(pPixels);
+
+	return uiTexture;
 }
 
 /*
@@ -1764,6 +2158,7 @@ void CBSPRenderer::GenerateVertexArray()
 				dtex = &m_vectorDetailTextures[m_pSurfaces[ext->index].regtexture->offsets[2]];
 		}
 
+		// Bump and gloss maps for this surface, when the texture has a material
 		float column = surfaces[i].lightmaptexturenum % LIGHTMAP_NUMROWS;
 		float row = (surfaces[i].lightmaptexturenum / LIGHTMAP_NUMROWS) % LIGHTMAP_NUMCOLUMNS;
 
@@ -4995,6 +5390,20 @@ void CBSPRenderer::SetupDynLight()
 	glActiveTextureARB(GL_TEXTURE1_ARB);
 	Bind2DTexture(GL_TEXTURE1_ARB, m_iLightDummy);
 
+	if (m_bDynLightShader && m_pCvarLightShader->value >= 1)
+	{
+		SetupDynLightShader(false);
+
+		if (m_pCurrentDynLight->cubeshadow)
+		{
+			glEnable(GL_TEXTURE_CUBE_MAP);
+			glBindTexture(GL_TEXTURE_CUBE_MAP, m_pCurrentDynLight->depthcube);
+			m_bLightCubeShadow = true;
+		}
+
+		return;
+	}
+
 	if (m_pCurrentDynLight->cubeshadow)
 	{
 		// Point light shadow map. The shader samples the 3D attenuation texture on unit 0
@@ -5014,12 +5423,205 @@ void CBSPRenderer::SetupDynLight()
 
 /*
 ====================
+SetupDynLightShader
+
+Binds the bump and specular program for the current light. The fixed function texgen
+setup has to be done by the caller, this only takes over the texture units that the
+legacy path used for other things and feeds it the shading parameters.
+
+unit 0 keeps the 3D attenuation coordinates, unit 1 becomes the gloss map (its texture
+coordinates carry the diffuse UV), unit 2 is the cube shadow map and unit 3 is the normal
+map (its texture coordinates carry the world space vertex normal).
+====================
+*/
+void CBSPRenderer::SetupDynLightShader(bool bSpot)
+{
+	CGLSLShader& shader = bSpot ? m_dynSpotShader : m_dynLightShader;
+
+	m_bDynLightShaderActive = true;
+	m_bLightCubeShadow = false;
+
+	shader.Bind();
+
+	shader.SetUniform1f(shader.GetUniform("lightradius"), m_pCurrentDynLight->radius);
+	shader.SetUniform1f(shader.GetUniform("usebump"), (m_pCvarBump->value >= 1) ? 1.0f : 0.0f);
+	shader.SetUniform1f(shader.GetUniform("specularpower"), (m_pCvarSpecularPower->value > 1) ? m_pCvarSpecularPower->value : 1.0f);
+	shader.SetUniform1f(shader.GetUniform("specularscale"), m_pCvarSpecular->value);
+	shader.SetUniform3f(shader.GetUniform("campos"), m_vRenderOrigin[0], m_vRenderOrigin[1], m_vRenderOrigin[2]);
+
+	if (bSpot)
+	{
+		const float flSize = tan((M_PI / 360) * m_pCurrentDynLight->cone_size);
+		int bReversed = IsPitchReversed(m_pCurrentDynLight->angles[PITCH]);
+		Vector vTarget = m_vCurDLightOrigin + (m_vCurSpotForward * m_pCurrentDynLight->radius);
+
+		Vector vZ = m_vCurDLightOrigin - vTarget;
+		VectorNormalize(vZ);
+
+		Vector vUp(0, 0, (bReversed != 0) ? -1.0f : 1.0f);
+		Vector vX(vUp[1] * vZ[2] - vUp[2] * vZ[1], -vUp[0] * vZ[2] + vUp[2] * vZ[0], vUp[0] * vZ[1] - vUp[1] * vZ[0]);
+		VectorNormalize(vX);
+
+		Vector vY(vZ[1] * vX[2] - vZ[2] * vX[1], -vZ[0] * vX[2] + vZ[2] * vX[0], vZ[0] * vX[1] - vZ[1] * vX[0]);
+		VectorNormalize(vY);
+
+		shader.SetUniform3f(shader.GetUniform("lightpos"), m_vCurDLightOrigin[0], m_vCurDLightOrigin[1], m_vCurDLightOrigin[2]);
+		shader.SetUniform3f(shader.GetUniform("spotx"), vX[0], vX[1], vX[2]);
+		shader.SetUniform3f(shader.GetUniform("spoty"), vY[0], vY[1], vY[2]);
+		shader.SetUniform3f(shader.GetUniform("spotz"), vZ[0], vZ[1], vZ[2]);
+		shader.SetUniform1f(shader.GetUniform("spotflsize"), flSize);
+		shader.SetUniform1f(shader.GetUniform("shadowsize"), m_pCvarShadowSoftness->value);
+
+		m_iMaterialNormalUnit = 3;
+		m_iMaterialGlossUnit = 1;
+
+		// Cookie on unit 0
+		glActiveTextureARB(GL_TEXTURE0_ARB);
+		Bind2DTexture(GL_TEXTURE0_ARB, m_pCurrentDynLight->textureindex);
+
+		// Unit 1 is the 1D attenuation in the legacy path. Take it over for the gloss map
+		// and let the raw diffuse texture coordinates through instead of the texgen ones.
+		glActiveTextureARB(GL_TEXTURE1_ARB);
+		glDisable(GL_TEXTURE_GEN_S);
+		glDisable(GL_TEXTURE_GEN_T);
+		glDisable(GL_TEXTURE_GEN_R);
+		glDisable(GL_TEXTURE_1D);
+		glEnable(GL_TEXTURE_2D);
+
+		// Shadow map on unit 2
+		glActiveTextureARB(GL_TEXTURE2_ARB);
+		glEnable(GL_TEXTURE_2D);
+		glBindTexture(GL_TEXTURE_2D, m_bLightShadow ? m_pCurrentDynLight->depth : m_iDefaultShadowMap);
+	}
+	else
+	{
+		shader.SetUniform3f(shader.GetUniform("lightpos"), m_vCurDLightOrigin[0], m_vCurDLightOrigin[1], m_vCurDLightOrigin[2]);
+		shader.SetUniform1f(shader.GetUniform("shadowbias"), (0.35f + (m_pCurrentDynLight->radius * 0.0015f)) * m_pCvarShadowBias->value);
+		shader.SetUniform1f(shader.GetUniform("shadowsoftness"), m_pCvarShadowSoftness->value);
+		shader.SetUniform1f(shader.GetUniform("shadowfilter"), (m_pCvarPCFShadows->value >= 1) ? 1.0f : 0.0f);
+
+		m_iMaterialNormalUnit = 3;
+		m_iMaterialGlossUnit = 1;
+
+		// Shadow cube on unit 2
+		glActiveTextureARB(GL_TEXTURE2_ARB);
+		glEnable(GL_TEXTURE_CUBE_MAP);
+		glBindTexture(GL_TEXTURE_CUBE_MAP, m_pCurrentDynLight->cubeshadow ? m_pCurrentDynLight->depthcube : m_iDefaultShadowCube);
+	}
+
+	// Unit 1 carries the diffuse UV in its texture coordinates, unit 3 the world normal.
+	// Both units must have GL_TEXTURE_2D enabled: some drivers return black from a sampler
+	// on a disabled unit, which would turn the normal map into garbage.
+	glActiveTextureARB(GL_TEXTURE1_ARB);
+	glEnable(GL_TEXTURE_2D);
+
+	glActiveTextureARB(GL_TEXTURE3_ARB);
+	glEnable(GL_TEXTURE_2D);
+
+	glClientActiveTextureARB(GL_TEXTURE1_ARB);
+	glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+	glTexCoordPointer(2, GL_FLOAT, sizeof(brushvertex_t), OFFSET(brushvertex_t, texcoord));
+
+	glClientActiveTextureARB(GL_TEXTURE3_ARB);
+	glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+	glTexCoordPointer(3, GL_FLOAT, sizeof(brushvertex_t), OFFSET(brushvertex_t, normal));
+
+	glClientActiveTextureARB(GL_TEXTURE0_ARB);
+
+	// Identity texture matrices on both, the raw attributes are wanted
+	glActiveTextureARB(GL_TEXTURE3_ARB);
+	glMatrixMode(GL_TEXTURE);
+	glLoadIdentity();
+	glMatrixMode(GL_MODELVIEW);
+
+	glActiveTextureARB(GL_TEXTURE1_ARB);
+	glMatrixMode(GL_TEXTURE);
+	glLoadIdentity();
+	glMatrixMode(GL_MODELVIEW);
+
+	glActiveTextureARB(GL_TEXTURE0_ARB);
+
+	// Default material, surfaces without their own maps get flat normals and no gloss
+	Bind2DTexture(GL_TEXTURE0_ARB + m_iMaterialNormalUnit, m_iDefaultNormalMap);
+	Bind2DTexture(GL_TEXTURE0_ARB + m_iMaterialGlossUnit, m_iDefaultGlossMap);
+}
+
+/*
+====================
+FinishDynLightShader
+
+====================
+*/
+void CBSPRenderer::FinishDynLightShader()
+{
+	m_bDynLightShaderActive = false;
+
+	CGLSLShader::Unbind();
+
+	glActiveTextureARB(GL_TEXTURE2_ARB);
+	glDisable(GL_TEXTURE_CUBE_MAP);
+
+	glClientActiveTextureARB(GL_TEXTURE3_ARB);
+	glDisableClientState(GL_TEXTURE_COORD_ARRAY);
+
+	// Leave unit 3 switched off. The base and detail passes still run through the fixed
+	// function multitexture combiner, and an enabled unit 3 holding the normal map was
+	// tinting every world surface blue.
+	glActiveTextureARB(GL_TEXTURE3_ARB);
+	glDisable(GL_TEXTURE_2D);
+
+	glClientActiveTextureARB(GL_TEXTURE0_ARB);
+	glActiveTextureARB(GL_TEXTURE0_ARB);
+}
+
+/*
+====================
+BindSurfaceMaterial
+
+====================
+*/
+void CBSPRenderer::BindSurfaceMaterial(msurface_t* surf)
+{
+	if (!m_bDynLightShaderActive)
+		return;
+
+	GLuint uiNormalMap = m_iDefaultNormalMap;
+	GLuint uiGlossMap = m_iDefaultGlossMap;
+
+	// Bump and gloss maps are only applied to worldspawn surfaces. Moving brushes keep the
+	// flat normal and no specular, which keeps the light passes cheap and avoids the
+	// projection and tangent space problems they have.
+	// Materials are looked up by texture name rather than cached in the surface data, so it
+	// does not matter in which order textures and lightmaps were loaded.
+	if (m_bLightBumpPass && surf != nullptr && surf->texinfo != nullptr && surf->texinfo->texture != nullptr)
+	{
+		auto itMaterial = m_mapMaterials.find(surf->texinfo->texture->name);
+
+		if (itMaterial != m_mapMaterials.end())
+		{
+			if (itMaterial->second.iNormalMap != 0u)
+				uiNormalMap = itMaterial->second.iNormalMap;
+
+			if (itMaterial->second.iGlossMap != 0u)
+				uiGlossMap = itMaterial->second.iGlossMap;
+		}
+	}
+
+	Bind2DTexture(GL_TEXTURE0_ARB + m_iMaterialNormalUnit, uiNormalMap);
+	Bind2DTexture(GL_TEXTURE0_ARB + m_iMaterialGlossUnit, uiGlossMap);
+}
+
+/*
+====================
 FinishDynLight
 
 ====================
 */
 void CBSPRenderer::FinishDynLight()
 {
+	if (m_bDynLightShaderActive)
+		FinishDynLightShader();
+
 	if (m_bLightCubeShadow)
 	{
 		CGLSLShader::Unbind();
@@ -5173,12 +5775,16 @@ void CBSPRenderer::SetupSpotLight()
 		MyLookAt(m_vCurDLightOrigin[0], m_vCurDLightOrigin[1], m_vCurDLightOrigin[2], vTarget[0], vTarget[1], vTarget[2], 0, 0, (bReversed != 0) ? -1 : 1);
 		glMatrixMode(GL_MODELVIEW);
 
-		if (m_pCvarPCFShadows->value >= 1 && m_bShadowPCFSupport)
+		if (m_pCvarPCFShadows->value >= 1 && m_bShadowPCFSupport && !(m_bDynLightShader && m_pCvarLightShader->value >= 1))
 		{
 			m_shadowShader.Bind();
 			m_shadowShader.SetUniform1f(m_shadowShader.GetUniform("shadowsize"), m_pCvarShadowSoftness->value);
 		}
 	}
+
+	// Bump and specular pass, the texgen coordinates above are what it samples
+	if (m_bDynLightShader && m_pCvarLightShader->value >= 1)
+		SetupDynLightShader(true);
 }
 
 /*
@@ -5189,6 +5795,9 @@ FinishSpotLight
 */
 void CBSPRenderer::FinishSpotLight()
 {
+	if (m_bDynLightShaderActive)
+		FinishDynLightShader();
+
 	glActiveTextureARB(GL_TEXTURE0_ARB);
 	glMatrixMode(GL_TEXTURE);
 	glLoadIdentity();
@@ -5422,6 +6031,14 @@ void CBSPRenderer::RecursiveWorldNodeLight(mnode_t* node)
 	int side;
 	float dot;
 
+	if (!m_bMaterialsLoaded)
+	{
+		LoadMaterials();
+		m_bMaterialsLoaded = true;
+	}
+
+	m_bLightBumpPass = true;
+
 	if (node->contents == CONTENTS_SOLID)
 		return; // solid
 
@@ -5500,7 +6117,10 @@ void CBSPRenderer::RecursiveWorldNodeLight(mnode_t* node)
 			SSEDotProductSub(&dot, &m_vCurDLightOrigin, &surf->plane->normal, &surf->plane->dist);
 
 			if (dot < m_pCurrentDynLight->radius)
+			{
+				BindSurfaceMaterial(surf);
 				DrawPolyFromArray(m_pWorld->surfaces, surf);
+			}
 		}
 	}
 
@@ -5671,6 +6291,9 @@ DrawEntityFacesForLight
 */
 void CBSPRenderer::DrawEntityFacesForLight(cl_entity_t* pEntity)
 {
+	// Moving brushes never use bump or gloss maps, only worldspawn does
+	m_bLightBumpPass = false;
+
 	float dot;
 	msurface_t* psurf = &m_pWorld->surfaces[pEntity->model->firstmodelsurface];
 	for (int i = 0; i < pEntity->model->nummodelsurfaces; i++, psurf++)
@@ -5689,7 +6312,10 @@ void CBSPRenderer::DrawEntityFacesForLight(cl_entity_t* pEntity)
 				(((psurf->flags & SURF_PLANEBACK) == 0) && (dot > BACKFACE_EPSILON)))
 			{
 				if (dot < m_pCurrentDynLight->radius)
+				{
+					BindSurfaceMaterial(psurf);
 					DrawPolyFromArray(m_pWorld->surfaces, psurf);
+				}
 			}
 		}
 	}

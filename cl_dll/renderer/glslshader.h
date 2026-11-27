@@ -32,6 +32,7 @@ public:
 	void SetUniform3f(GLint location, float x, float y, float z) const;
 	void SetUniform4f(GLint location, float x, float y, float z, float w) const;
 	void SetUniform4fv(GLint location, int count, const float* pValues) const;
+	void SetUniformMatrix4fv(GLint location, const float* pValues) const;
 
 	// Loads the GL 2.0 entry points, returns false if any are missing
 	static bool LoadFunctions();

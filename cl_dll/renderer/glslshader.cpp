@@ -30,6 +30,7 @@ static PFNGLUNIFORM2FPROC pglUniform2f = nullptr;
 static PFNGLUNIFORM3FPROC pglUniform3f = nullptr;
 static PFNGLUNIFORM4FPROC pglUniform4f = nullptr;
 static PFNGLUNIFORM4FVPROC pglUniform4fv = nullptr;
+static PFNGLUNIFORMMATRIX4FVPROC pglUniformMatrix4fv = nullptr;
 
 /*
 ====================
@@ -62,8 +63,9 @@ bool CGLSLShader::LoadFunctions()
 	pglUniform3f = (PFNGLUNIFORM3FPROC)wglGetProcAddress("glUniform3f");
 	pglUniform4f = (PFNGLUNIFORM4FPROC)wglGetProcAddress("glUniform4f");
 	pglUniform4fv = (PFNGLUNIFORM4FVPROC)wglGetProcAddress("glUniform4fv");
+	pglUniformMatrix4fv = (PFNGLUNIFORMMATRIX4FVPROC)wglGetProcAddress("glUniformMatrix4fv");
 
-	return pglCreateShader != nullptr && pglDeleteShader != nullptr && pglShaderSource != nullptr && pglCompileShader != nullptr && pglGetShaderiv != nullptr && pglGetShaderInfoLog != nullptr && pglCreateProgram != nullptr && pglDeleteProgram != nullptr && pglAttachShader != nullptr && pglDetachShader != nullptr && pglLinkProgram != nullptr && pglGetProgramiv != nullptr && pglGetProgramInfoLog != nullptr && pglUseProgram != nullptr && pglGetUniformLocation != nullptr && pglUniform1i != nullptr && pglUniform1f != nullptr && pglUniform2f != nullptr && pglUniform3f != nullptr && pglUniform4f != nullptr && pglUniform4fv != nullptr;
+	return pglCreateShader != nullptr && pglDeleteShader != nullptr && pglShaderSource != nullptr && pglCompileShader != nullptr && pglGetShaderiv != nullptr && pglGetShaderInfoLog != nullptr && pglCreateProgram != nullptr && pglDeleteProgram != nullptr && pglAttachShader != nullptr && pglDetachShader != nullptr && pglLinkProgram != nullptr && pglGetProgramiv != nullptr && pglGetProgramInfoLog != nullptr && pglUseProgram != nullptr && pglGetUniformLocation != nullptr && pglUniform1i != nullptr && pglUniform1f != nullptr && pglUniform2f != nullptr && pglUniform3f != nullptr && pglUniform4f != nullptr && pglUniform4fv != nullptr && pglUniformMatrix4fv != nullptr;
 }
 
 /*
@@ -251,4 +253,9 @@ void CGLSLShader::SetUniform4f(GLint location, float x, float y, float z, float 
 void CGLSLShader::SetUniform4fv(GLint location, int count, const float* pValues) const
 {
 	pglUniform4fv(location, count, pValues);
+}
+
+void CGLSLShader::SetUniformMatrix4fv(GLint location, const float* pValues) const
+{
+	pglUniformMatrix4fv(location, 1, GL_FALSE, pValues);
 }

@@ -479,9 +479,22 @@ struct clientsurfdata_t
 
 	int light_s;
 	int light_t;
+
+	GLuint iNormalMap;
+	GLuint iGlossMap;
 };
 
 using LightStyle = std::tuple<std::string, int>;
+
+// Optional per texture bump / gloss maps, loaded from gfx/textures/world/<name>_normal
+// and gfx/textures/world/<name>_gloss
+struct Material
+{
+	GLuint iNormalMap;
+	GLuint iGlossMap;
+
+	Material(GLuint _iNormalMap = 0, GLuint _iGlossMap = 0) : iNormalMap(_iNormalMap), iGlossMap(_iGlossMap) {}
+};
 
 struct detailobject_t
 {
