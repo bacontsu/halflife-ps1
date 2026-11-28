@@ -277,8 +277,10 @@ char worldbump_fp[] =
 	"\t}\n"
 	"\tflShade = (flWeight > 0.0) ? (flShade / flWeight) : 0.5;\n"
 	"\tvec4 base = texture2D(diffusemap, uv);\n"
-	"\t// Clamp before shading, a saturated surface cannot show the bump factor\n"
-	"\tvec3 lm = min(texture2D(lightmap, gl_TexCoord[0].xy).rgb * 2.0, vec3(1.0));\n"
+	"\t// The fixed function path ended up at 2 x lightmap x texture (REPLACE lightmap,\n"
+	"\t// then DST_COLOR/SRC_COLOR texture multiply), so match that scale here or the\n"
+	"\t// whole world, dynamic lights included, comes out too dark.\n"
+	"\tvec3 lm = texture2D(lightmap, gl_TexCoord[0].xy).rgb * 2.0;\n"
 	"\tfloat flLit = max(lm.r, max(lm.g, lm.b));\n"
 	"\tfloat flFactor = mix(1.0, mix(0.5, 1.0, flShade), bumpstrength * flLit);\n"
 	"\tvec3 color = base.rgb * lm * flFactor;\n"
@@ -332,6 +334,28 @@ char dynlight_fp[] =
 	"		axisV = vec3(0.0, -1.0, 0.0);\n"
 	"	}\n"
 	"}\n"
+	"uniform float usebump;\n"
+	"vec3 BumpNormal(vec3 worldpos, vec2 uv)\n"
+	"{\n"
+	"	vec3 N = normalize(gl_TexCoord[3].xyz);\n"
+	"	if (usebump < 0.5)\n"
+	"		return N;\n"
+	"	vec3 dp2perp = cross(dFdy(worldpos), N);\n"
+	"	vec3 dp1perp = cross(N, dFdx(worldpos));\n"
+	"	vec2 duv1 = dFdx(uv);\n"
+	"	vec2 duv2 = dFdy(uv);\n"
+	"	vec3 T = dp2perp * duv1.x + dp1perp * duv2.x;\n"
+	"	vec3 B = dp2perp * duv1.y + dp1perp * duv2.y;\n"
+	"	float flMax = max(dot(T, T), dot(B, B));\n"
+	"	if (flMax < 0.0000001)\n"
+	"		return N;\n"
+	"	float invmax = inversesqrt(flMax);\n"
+	"	mat3 tbn = mat3(T * invmax, B * invmax, N);\n"
+	"\tvec3 nmap = texture2D(normalmap, uv).xyz;\n"
+	"	if (dot(nmap, nmap) < 0.01)\n"
+	"		return N;\n"
+	"	return normalize(tbn * (nmap * 2.0 - 1.0));\n"
+	"}\n"
 	"void main()\n"
 	"{\n"
 	"	vec3 coord = gl_TexCoord[0].xyz;\n"
@@ -340,7 +364,7 @@ char dynlight_fp[] =
 	"	vec3 worldpos = lightpos + worldrel;\n"
 	"	vec2 uv = gl_TexCoord[1].xy;\n"
 	"\t// Normal mapping removed: use the geometric normal\n"
-	"\tvec3 N = normalize(gl_TexCoord[3].xyz);\n"
+	"\tvec3 N = BumpNormal(worldpos, uv);\n"
 	"	vec3 L = normalize(-worldrel);\n"
 	"	float flGloss = texture2D(glossmap, uv).r;\n"
 	"	float flSpec = 0.0;\n"
@@ -400,6 +424,29 @@ char dynspot_fp[] =
 	"uniform float shadowsize;\n"
 	"uniform float specularpower;\n"
 	"uniform float specularscale;\n"
+	"uniform float usebump;\n"
+	"uniform float spotdebug;\n"
+	"vec3 BumpNormal(vec3 worldpos, vec2 uv)\n"
+	"{\n"
+	"	vec3 N = normalize(gl_TexCoord[3].xyz);\n"
+	"	if (usebump < 0.5)\n"
+	"		return N;\n"
+	"	vec3 dp2perp = cross(dFdy(worldpos), N);\n"
+	"	vec3 dp1perp = cross(N, dFdx(worldpos));\n"
+	"	vec2 duv1 = dFdx(uv);\n"
+	"	vec2 duv2 = dFdy(uv);\n"
+	"	vec3 T = dp2perp * duv1.x + dp1perp * duv2.x;\n"
+	"	vec3 B = dp2perp * duv1.y + dp1perp * duv2.y;\n"
+	"	float flMax = max(dot(T, T), dot(B, B));\n"
+	"	if (flMax < 0.0000001)\n"
+	"		return N;\n"
+	"	float invmax = inversesqrt(flMax);\n"
+	"	mat3 tbn = mat3(T * invmax, B * invmax, N);\n"
+	"\tvec3 nmap = texture2D(normalmap, uv).xyz;\n"
+	"	if (dot(nmap, nmap) < 0.01)\n"
+	"		return N;\n"
+	"	return normalize(tbn * (nmap * 2.0 - 1.0));\n"
+	"}\n"
 	"void main()\n"
 	"{\n"
 	"	vec4 coord = gl_TexCoord[0];\n"
@@ -415,13 +462,22 @@ char dynspot_fp[] =
 	"	vec3 L = normalize(lightpos - worldpos);\n"
 	"	vec2 uv = gl_TexCoord[1].xy;\n"
 	"\t// Normal mapping removed: use the geometric normal\n"
-	"\tvec3 N = normalize(gl_TexCoord[3].xyz);\n"
+	"\tvec3 N = BumpNormal(worldpos, uv);\n"
 	"	float flGloss = texture2D(glossmap, uv).r;\n"
 	"	float flSpec = 0.0;\n"
 	"	if (flGloss > 0.0 && specularscale > 0.0)\n"
 	"	{\n"
 	"		vec3 H = normalize(L + normalize(campos - worldpos));\n"
-	"		flSpec = pow(max(dot(N, H), 0.0), specularpower) * flGloss * specularscale;\n"
+	"		// A spotlight hangs at the eye, so the Blinn half vector collapses onto the\n"
+	"		// view direction and the highlight never lands anywhere visible. Use the\n"
+	"		// face to light angle instead: that gives the bright round sheen a beam\n"
+	"		// leaves on the surface it hits straight on.\n"
+	"		float flPow = max(specularpower * 0.35, 2.0);\n"
+	"		// Broad sheen keeps the beam visible from the eye position, the sharp Blinn\n"
+	"		// term is what reacts to the bump relief, so the two read as one surface.\n"
+	"		float flSheen = pow(abs(dot(N, L)), flPow) * 0.30;\n"
+	"		float flSharp = pow(max(dot(N, H), 0.0), specularpower);\n"
+	"		flSpec = (flSheen + flSharp) * flGloss * specularscale;\n"
 	"	}\n"
 	"	vec3 sc = gl_TexCoord[2].xyz / gl_TexCoord[2].w;\n"
 	"	float flStep = shadowsize / 256.0;\n"
@@ -436,8 +492,23 @@ char dynspot_fp[] =
 	"	// Half lambert with a lift, so the overall brightness stays close to the old\n"
 	"	// attenuation only pass instead of going dark and cold on us\n"
 	"	float flNDL = clamp((dot(N, L) * 0.5 + 0.5) * 1.5, 0.0, 1.0);\n"
-	"	vec3 lit = texture2D(cookie, proj).rgb * atten * shadow * (flNDL + flSpec);\n"
-	"	gl_FragColor = vec4(gl_Color.rgb * lit, 1.0);\n"
+	"\t// Specular rides the shadow term, so a shadowed face gets no highlight\n"
+	"\t// Diffuse is tinted by the light color, the highlight is white and rides the\n"
+	"\t// cookie, so a dim light still shows a bright sheen where it hits head on.\n"
+	"\tif (spotdebug > 1.5)\n"
+	"\t{\n"
+	"\t\tgl_FragColor = vec4(vec3(flGloss), 1.0);\n"
+	"\t\treturn;\n"
+	"\t}\n"
+	"\tif (spotdebug > 0.5)\n"
+	"\t{\n"
+	"\t\tgl_FragColor = vec4(vec3(flSpec), 1.0);\n"
+	"\t\treturn;\n"
+	"\t}\n"
+	"\tvec3 cookiec = texture2D(cookie, proj).rgb;\n"
+	"\tvec3 lit = gl_Color.rgb * cookiec * atten * shadow * flNDL;\n"
+	"\tlit += vec3(flSpec) * shadow * cookiec;\n"
+	"\tgl_FragColor = vec4(lit, 1.0);\n"
 	"}\n";
 
 //===========================================
@@ -666,6 +737,8 @@ void CBSPRenderer::Init()
 	m_pCvarSkyStrength = CVAR_CREATE("te_sky_strength", "0.25", FCVAR_ARCHIVE);
 	// Specular strength, 0 disables the gloss pass
 	m_pCvarSpecular = CVAR_CREATE("te_specular", "1", FCVAR_ARCHIVE);
+	// 1 shows the spot specular alone, 2 shows its gloss map sample
+	m_pCvarSpotDebug = CVAR_CREATE("te_spot_debug", "0", 0);
 	m_pCvarSpecularPower = CVAR_CREATE("te_specular_power", "32", FCVAR_ARCHIVE);
 	// Set to 0 to fall back to the old fixed function dynamic light path
 	m_pCvarLightShader = CVAR_CREATE("te_lights_shader", "1", FCVAR_ARCHIVE);
@@ -5529,6 +5602,8 @@ void CBSPRenderer::SetupDynLightShader(bool bSpot)
 	shader.SetUniform1f(shader.GetUniform("lightradius"), m_pCurrentDynLight->radius);
 	shader.SetUniform1f(shader.GetUniform("specularpower"), (m_pCvarSpecularPower->value > 1) ? m_pCvarSpecularPower->value : 1.0f);
 	shader.SetUniform1f(shader.GetUniform("specularscale"), m_pCvarSpecular->value);
+	shader.SetUniform1f(shader.GetUniform("spotdebug"), m_pCvarSpotDebug->value);
+	shader.SetUniform1f(shader.GetUniform("usebump"), (m_pCvarBump->value >= 1) ? 1.0f : 0.0f);
 	shader.SetUniform3f(shader.GetUniform("campos"), m_vRenderOrigin[0], m_vRenderOrigin[1], m_vRenderOrigin[2]);
 
 	if (bSpot)
@@ -6206,7 +6281,7 @@ void CBSPRenderer::DrawDynamicLightsForWorld()
 
 	glEnable(GL_BLEND);
 	glDepthMask(GL_FALSE);
-	glDepthFunc(GL_EQUAL);
+	glDepthFunc(GL_LEQUAL);
 
 	// Set this
 	m_pCurrentEntity = gEngfuncs.GetEntityByIndex(0);
@@ -6235,7 +6310,12 @@ void CBSPRenderer::DrawDynamicLightsForWorld()
 			SetDynLightBBox();
 		}
 
+		glEnable(GL_POLYGON_OFFSET_FILL);
+		glPolygonOffset(-1.0f, -1.0f);
+
 		RecursiveWorldNodeLight(m_pWorld->nodes);
+
+		glDisable(GL_POLYGON_OFFSET_FILL);
 
 		for (int i = 0; i < m_iNumRenderEntities; i++)
 		{
@@ -6465,7 +6545,7 @@ void CBSPRenderer::DrawDynamicLightsForEntity(cl_entity_t* pEntity)
 
 	glEnable(GL_BLEND);
 	glDepthMask(GL_FALSE);
-	glDepthFunc(GL_EQUAL);
+	glDepthFunc(GL_LEQUAL);
 
 	for (int l = 0; l < MAX_DYNLIGHTS; l++, dl++)
 	{

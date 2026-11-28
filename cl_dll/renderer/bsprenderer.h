@@ -275,6 +275,7 @@ public:
 	cvar_t* m_pCvarSkyDir;
 	cvar_t* m_pCvarSkyStrength;
 	cvar_t* m_pCvarSpecular;
+	cvar_t* m_pCvarSpotDebug;
 	cvar_t* m_pCvarSpecularPower;
 	cvar_t* m_pCvarLightShader;
 
