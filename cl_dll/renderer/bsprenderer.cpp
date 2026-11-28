@@ -2726,6 +2726,38 @@ void CBSPRenderer::DrawWorld()
 	m_pCurrentEntity = gEngfuncs.GetEntityByIndex(0);
 	m_vVecToEyes = m_vRenderOrigin;
 
+	// Maps without dynamic lights would otherwise never run the bump/gloss passes, so feed
+	// one key light from the camera when nothing else is alive.
+	if (!HasDynLights())
+	{
+		Vector vecForward, vecRight, vecUp;
+		gEngfuncs.pfnAngleVectors(m_pCurrentEntity->angles, vecForward, vecRight, vecUp);
+
+		cl_dlight_t* pKeyLight = &m_pDynLights[MAX_DYNLIGHTS - 1];
+
+		pKeyLight->origin[0] = m_vRenderOrigin[0] + vecForward[0] * 128.0f + vecRight[0] * 32.0f + vecUp[0] * 48.0f;
+		pKeyLight->origin[1] = m_vRenderOrigin[1] + vecForward[1] * 128.0f + vecRight[1] * 32.0f + vecUp[1] * 48.0f;
+		pKeyLight->origin[2] = m_vRenderOrigin[2] + vecForward[2] * 128.0f + vecRight[2] * 32.0f + vecUp[2] * 48.0f;
+		pKeyLight->color[0] = 1.0f;
+		pKeyLight->color[1] = 1.0f;
+		pKeyLight->color[2] = 1.0f;
+		pKeyLight->angles = Vector(0.0f, 0.0f, 0.0f);
+		pKeyLight->radius = 384.0f;
+		pKeyLight->die = gEngfuncs.GetClientTime() + 0.05f;
+		pKeyLight->decay = 0.0f;
+		pKeyLight->cone_size = 0.0f;
+		pKeyLight->noshadow = 1;
+		pKeyLight->cubeshadow = false;
+		pKeyLight->textureindex = -1;
+	}
+
+	// Materials must exist even on frames where no light pass ran
+	if (!m_bMaterialsLoaded)
+	{
+		LoadMaterials();
+		m_bMaterialsLoaded = true;
+	}
+
 	EnableVertexArray();
 	PrepareRenderer();
 	RecursiveWorldNode(m_pWorld->nodes);
