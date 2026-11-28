@@ -94,6 +94,7 @@ public:
 	GLuint LoadMaterialTexture(const std::string& strPath);
 	GLuint LoadMaterialFile(const std::string& strPath);
 	void BindSurfaceMaterial(msurface_t* surf);
+	bool DrawWorldFirstPass();
 	bool LightCanShadow();
 	int CullDynLightBBox(Vector mins, Vector maxs);
 
@@ -232,6 +233,7 @@ public:
 	bool m_bCubeShadowSupport;
 	bool m_bDynLightShader;
 	bool m_bDynLightShaderActive;
+	bool m_bWorldBumpPass;
 	bool m_bLightBumpPass;
 	bool m_bMaterialsLoaded;
 	bool m_bSpecialFog;
@@ -269,6 +271,9 @@ public:
 	cvar_t* m_pCvarShadowBias;
 	cvar_t* m_pCvarShadowSoftness;
 	cvar_t* m_pCvarBump;
+	cvar_t* m_pCvarWorldBump;
+	cvar_t* m_pCvarSkyDir;
+	cvar_t* m_pCvarSkyStrength;
 	cvar_t* m_pCvarSpecular;
 	cvar_t* m_pCvarSpecularPower;
 	cvar_t* m_pCvarLightShader;
@@ -333,7 +338,8 @@ public:
 	CGLSLShader m_shadowShader; // Fragment only
 	CGLSLShader m_pointShadowShader; // Fragment only
 	CGLSLShader m_dynLightShader;	// Vertex + fragment, point lights with bump and specular
-	CGLSLShader m_dynSpotShader;	// Vertex + fragment, spot lights with bump and specular
+	CGLSLShader m_dynSpotShader;
+	CGLSLShader m_worldBumpShader;	// Fragment only, first world pass with bump	// Vertex + fragment, spot lights with bump and specular
 	CGLSLShader m_decalShader;	// Fragment only
 
 	// Pool of cube depth maps used for point light shadows

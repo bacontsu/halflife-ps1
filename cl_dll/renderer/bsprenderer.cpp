@@ -221,6 +221,74 @@ char pointshadow_fp[] =
 // unit 1: gloss map, its texture coordinates carry the diffuse UV
 // unit 2: cube shadow map
 // unit 3: normal map, its texture coordinates carry the world space vertex normal
+// First world pass with bump mapping. Drawn instead of the fixed function multitexture
+// base pass, so the normal map is applied before any dynamic light is added.
+//
+// The baked lightmap is the attenuation: how much bump is visible on a face depends on how
+// much baked light landed there. The stored light array only supplies the direction, so a
+// face does not have to be inside a dynamic light volume to be bump mapped.
+//
+// unit 0: lightmap atlas          gl_TexCoord[0].xy = lightmap UV
+// unit 1: diffuse texture         gl_TexCoord[1].xy = texture UV
+// unit 2: normal map              gl_TexCoord[2].xyz = world position (texgen, identity)
+// unit 3: unused sampler          gl_TexCoord[3].xyz = world space vertex normal
+char worldbump_fp[] =
+	"#version 120\n"
+	"uniform sampler2D lightmap;\n"
+	"uniform sampler2D diffusemap;\n"
+	"uniform sampler2D normalmap;\n"
+	"uniform vec4 lightdata[4];\n"
+	"uniform float lightcount;\n"
+	"uniform float bumpstrength;\n"
+	"uniform vec3 sundir;\n"
+	"uniform float skystrength;\n"
+	"void main()\n"
+	"{\n"
+	"\tvec2 uv = gl_TexCoord[1].xy;\n"
+	"\tvec3 wp = gl_TexCoord[2].xyz;\n"
+	"\tvec3 N = normalize(gl_TexCoord[3].xyz);\n"
+	"\tvec3 nmap = texture2D(normalmap, uv).xyz;\n"
+	"\tif (dot(nmap, nmap) > 0.01)\n"
+	"\t{\n"
+	"\t\tvec3 dp2perp = cross(dFdy(wp), N);\n"
+	"\t\tvec3 dp1perp = cross(N, dFdx(wp));\n"
+	"\t\tvec2 duv1 = dFdx(uv);\n"
+	"\t\tvec2 duv2 = dFdy(uv);\n"
+	"\t\tvec3 T = dp2perp * duv1.x + dp1perp * duv2.x;\n"
+	"\t\tvec3 B = dp2perp * duv1.y + dp1perp * duv2.y;\n"
+	"\t\tfloat flMax = max(dot(T, T), dot(B, B));\n"
+	"\t\tif (flMax > 0.0000001)\n"
+	"\t\t{\n"
+	"\t\t\tfloat invmax = inversesqrt(flMax);\n"
+	"\t\t\tN = normalize(mat3(T * invmax, B * invmax, N) * (nmap * 2.0 - 1.0));\n"
+	"\t\t}\n"
+	"\t}\n"
+	"\tfloat flShade = 0.0;\n"
+	"\tfloat flWeight = 0.0;\n"
+	"\tfor (int i = 0; i < 4; i++)\n"
+	"\t{\n"
+	"\t\tif (float(i) >= lightcount)\n"
+	"\t\t\tbreak;\n"
+	"\t\t// Direction only: the baked lightmap decides how much light is here, the\n"
+	"\t\t// distance falloff belongs to the dynamic light pass and would double count.\n"
+	"\t\tvec3 rel = normalize(lightdata[i].xyz - wp);\n"
+	"\t\tflShade += clamp(dot(N, rel) * 0.5 + 0.5, 0.0, 1.0);\n"
+	"\t\tflWeight += 1.0;\n"
+	"\t}\n"
+	"\tflShade = (flWeight > 0.0) ? (flShade / flWeight) : 0.5;\n"
+	"\tvec4 base = texture2D(diffusemap, uv);\n"
+	"\t// Clamp before shading, a saturated surface cannot show the bump factor\n"
+	"\tvec3 lm = min(texture2D(lightmap, gl_TexCoord[0].xy).rgb * 2.0, vec3(1.0));\n"
+	"\tfloat flLit = max(lm.r, max(lm.g, lm.b));\n"
+	"\tfloat flFactor = mix(1.0, mix(0.5, 1.0, flShade), bumpstrength * flLit);\n"
+	"\tvec3 color = base.rgb * lm * flFactor;\n"
+	"\t// Basic sky light: adds normal shaped light where the baked lightmap is dark,\n"
+	"\t// so unlit faces still read as bump mapped instead of flat.\n"
+	"\tfloat flSky = clamp(dot(N, sundir) * 0.5 + 0.5, 0.0, 1.0);\n"
+	"\tcolor += base.rgb * skystrength * flSky * (1.0 - flLit);\n"
+	"\tgl_FragColor = vec4(color, base.a);\n"
+	"}\n";
+
 char dynlight_fp[] =
 	"#version 120\n"
 	"uniform sampler3D attenuationtex;\n"
@@ -271,6 +339,7 @@ char dynlight_fp[] =
 	"	vec3 worldrel = rel * (lightradius * 2.0);\n"
 	"	vec3 worldpos = lightpos + worldrel;\n"
 	"	vec2 uv = gl_TexCoord[1].xy;\n"
+	"\t// Normal mapping removed: use the geometric normal\n"
 	"\tvec3 N = normalize(gl_TexCoord[3].xyz);\n"
 	"	vec3 L = normalize(-worldrel);\n"
 	"	float flGloss = texture2D(glossmap, uv).r;\n"
@@ -590,6 +659,11 @@ void CBSPRenderer::Init()
 	m_pCvarShadowSoftness = CVAR_CREATE("te_shadows_softness", "1.5", FCVAR_ARCHIVE);
 	// Per pixel bump mapping on dynamic lights
 	m_pCvarBump = CVAR_CREATE("te_bump", "1", FCVAR_ARCHIVE);
+	// 0 falls back to the fixed function base pass with no bump at all
+	m_pCvarWorldBump = CVAR_CREATE("te_world_bump", "1", FCVAR_ARCHIVE);
+	// Basic sky light for the first pass, gives unlit faces their own normal shading
+	m_pCvarSkyDir = CVAR_CREATE("te_sky_dir", "0.35 0.35 0.87", FCVAR_ARCHIVE);
+	m_pCvarSkyStrength = CVAR_CREATE("te_sky_strength", "0.25", FCVAR_ARCHIVE);
 	// Specular strength, 0 disables the gloss pass
 	m_pCvarSpecular = CVAR_CREATE("te_specular", "1", FCVAR_ARCHIVE);
 	m_pCvarSpecularPower = CVAR_CREATE("te_specular_power", "32", FCVAR_ARCHIVE);
@@ -679,6 +753,17 @@ void CBSPRenderer::Init()
 				CGLSLShader::Unbind();
 
 				m_bDynLightShader = true;
+
+				if (m_worldBumpShader.CreateProgram("worldbump", nullptr, worldbump_fp))
+				{
+					m_worldBumpShader.Bind();
+					m_worldBumpShader.SetUniform1i(m_worldBumpShader.GetUniform("lightmap"), 0);
+					m_worldBumpShader.SetUniform1i(m_worldBumpShader.GetUniform("diffusemap"), 1);
+					m_worldBumpShader.SetUniform1i(m_worldBumpShader.GetUniform("normalmap"), 2);
+					CGLSLShader::Unbind();
+
+					m_bWorldBumpPass = true;
+				}
 			}
 			else
 			{
@@ -2726,9 +2811,18 @@ void CBSPRenderer::DrawWorld()
 			DrawBrushModel(m_pRenderEntities[i], true);
 	}
 
-	RenderFirstPass();
+	// Our first world draw already composites lightmap and texture with the bump applied,
+	// so the fixed function lightmap pass and the texture multiply pass are both skipped
+	// for the world. The light pass then adds its own light on top.
+	const bool bWorldFirstPass = DrawWorldFirstPass();
+
+	if (!bWorldFirstPass)
+		RenderFirstPass();
+
 	DrawDynamicLightsForWorld();
-	RenderFinalPasses();
+
+	if (!bWorldFirstPass)
+		RenderFinalPasses();
 
 	// Now render moved entities seperately each
 	for (int i = 0; i < m_iNumRenderEntities; i++)
@@ -5560,6 +5654,174 @@ void CBSPRenderer::FinishDynLightShader()
 
 	glClientActiveTextureARB(GL_TEXTURE0_ARB);
 	glActiveTextureARB(GL_TEXTURE0_ARB);
+}
+
+/*
+====================
+DrawWorldFirstPass
+
+Draws the world once with the bump applied, before any dynamic light is added. Reads the
+baked lightmap as attenuation and the stored light array for the bump direction, so faces
+outside every light volume still get bump mapped. Returns false to let the caller fall back
+to the fixed function pass.
+====================
+*/
+bool CBSPRenderer::DrawWorldFirstPass()
+{
+	if (!m_bWorldBumpPass || m_pCvarWorldBump->value < 1.0f || m_pCvarWorldShaders->value <= 0.0f)
+		return false;
+
+	if (!m_bShaderSupport || m_pCurrentEntity == nullptr)
+		return false;
+
+	// Nearest live lights give the bump its direction
+	float flLightData[16];
+	int iNumLights = 0;
+
+	cl_dlight_t* dl = m_pDynLights;
+	float time = gEngfuncs.GetClientTime();
+
+	for (int i = 0; i < MAX_DYNLIGHTS && iNumLights < 4; i++, dl++)
+	{
+		if (dl->die < time || dl->radius == 0.0f)
+			continue;
+
+		// Point lights only. Spot lights, the flashlight in particular, must not change the
+		// bump of the static pass, their bump belongs to the dynamic light pass.
+		if (dl->cone_size != 0.0f)
+			continue;
+
+		flLightData[iNumLights * 4 + 0] = dl->origin[0];
+		flLightData[iNumLights * 4 + 1] = dl->origin[1];
+		flLightData[iNumLights * 4 + 2] = dl->origin[2];
+		flLightData[iNumLights * 4 + 3] = dl->radius;
+		iNumLights++;
+	}
+
+	if (iNumLights == 0)
+	{
+		// No light to take a direction from, keep the face flat
+		return false;
+	}
+
+	m_worldBumpShader.Bind();
+	m_worldBumpShader.SetUniform1f(m_worldBumpShader.GetUniform("lightcount"), (float)iNumLights);
+	m_worldBumpShader.SetUniform1f(m_worldBumpShader.GetUniform("bumpstrength"), (m_pCvarBump->value > 1.0f) ? 1.0f : m_pCvarBump->value);
+	Vector vecSun(0.35f, 0.35f, 0.87f);
+
+	if (m_pCvarSkyDir != nullptr)
+		sscanf(m_pCvarSkyDir->string, "%f %f %f", &vecSun[0], &vecSun[1], &vecSun[2]);
+
+	if (VectorNormalize(vecSun) == 0.0f)
+		vecSun = Vector(0.35f, 0.35f, 0.87f);
+
+	m_worldBumpShader.SetUniform3f(m_worldBumpShader.GetUniform("sundir"), vecSun[0], vecSun[1], vecSun[2]);
+	m_worldBumpShader.SetUniform1f(m_worldBumpShader.GetUniform("skystrength"), m_pCvarSkyStrength->value);
+
+	m_worldBumpShader.SetUniform4fv(m_worldBumpShader.GetUniform("lightdata"), iNumLights, flLightData);
+
+	Bind2DTexture(GL_TEXTURE0_ARB, m_iEngineLightmapIndex);
+
+	glDisable(GL_BLEND);
+	glDepthFunc(GL_LEQUAL);
+	glDepthMask(GL_TRUE);
+	glEnable(GL_ALPHA_TEST);
+	glAlphaFunc(GL_GREATER, 0.5);
+
+	// Unit 2 texgen produces the world position, unit 3 carries the world normal
+	glActiveTextureARB(GL_TEXTURE2_ARB);
+	glEnable(GL_TEXTURE_2D);
+
+	GLfloat planeS[] = {1.0f, 0.0f, 0.0f, 0.0f};
+	GLfloat planeT[] = {0.0f, 1.0f, 0.0f, 0.0f};
+	GLfloat planeR[] = {0.0f, 0.0f, 1.0f, 0.0f};
+
+	glTexGeni(GL_S, GL_TEXTURE_GEN_MODE, GL_EYE_LINEAR);
+	glTexGenfv(GL_S, GL_EYE_PLANE, planeS);
+	glTexGeni(GL_T, GL_TEXTURE_GEN_MODE, GL_EYE_LINEAR);
+	glTexGenfv(GL_T, GL_EYE_PLANE, planeT);
+	glTexGeni(GL_R, GL_TEXTURE_GEN_MODE, GL_EYE_LINEAR);
+	glTexGenfv(GL_R, GL_EYE_PLANE, planeR);
+
+	glEnable(GL_TEXTURE_GEN_S);
+	glEnable(GL_TEXTURE_GEN_T);
+	glEnable(GL_TEXTURE_GEN_R);
+
+	glMatrixMode(GL_TEXTURE);
+	glLoadIdentity();
+	glMatrixMode(GL_MODELVIEW);
+
+	glClientActiveTextureARB(GL_TEXTURE3_ARB);
+	glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+	glTexCoordPointer(3, GL_FLOAT, sizeof(brushvertex_t), OFFSET(brushvertex_t, normal));
+	glClientActiveTextureARB(GL_TEXTURE0_ARB);
+
+	glActiveTextureARB(GL_TEXTURE3_ARB);
+	glEnable(GL_TEXTURE_2D);
+	glMatrixMode(GL_TEXTURE);
+	glLoadIdentity();
+	glMatrixMode(GL_MODELVIEW);
+	glActiveTextureARB(GL_TEXTURE0_ARB);
+
+	// Both chain lists hold world surfaces, dynlit ones live in the multipass list
+	for (int iList = 0; iList < 2; iList++)
+	{
+		texture_t* pList = (iList == 0) ? m_pNormalTextureList : m_pMultiPassTextureList;
+
+		for (int i = 0; i < m_iNumTextures; i++)
+		{
+			texture_t* pTexture = TextureAnimation(&pList[i], m_pCurrentEntity->curstate.frame);
+			msurface_t* psurface = pList[i].texturechain;
+
+			if (psurface == nullptr)
+				continue;
+
+			GLuint uiNormalMap = m_iDefaultNormalMap;
+			auto itMaterial = m_mapMaterials.find(pTexture->name);
+
+			if (itMaterial != m_mapMaterials.end() && itMaterial->second.iNormalMap != 0u)
+				uiNormalMap = itMaterial->second.iNormalMap;
+
+			Bind2DTexture(GL_TEXTURE1_ARB, pTexture->gl_texturenum);
+			Bind2DTexture(GL_TEXTURE2_ARB, uiNormalMap);
+
+			if (pTexture->name[0] == '{')
+			{
+				glEnable(GL_ALPHA_TEST);
+				glAlphaFunc(GL_GREATER, 0.5);
+			}
+			else
+			{
+				glDisable(GL_ALPHA_TEST);
+			}
+
+			while (psurface != nullptr)
+			{
+				DrawPolyFromArray(m_pWorld->surfaces, psurface);
+				psurface = psurface->texturechain;
+			}
+		}
+	}
+
+	glDisable(GL_ALPHA_TEST);
+	glAlphaFunc(GL_GREATER, 0);
+
+	glActiveTextureARB(GL_TEXTURE2_ARB);
+	glDisable(GL_TEXTURE_GEN_S);
+	glDisable(GL_TEXTURE_GEN_T);
+	glDisable(GL_TEXTURE_GEN_R);
+
+	glClientActiveTextureARB(GL_TEXTURE3_ARB);
+	glDisableClientState(GL_TEXTURE_COORD_ARRAY);
+	glClientActiveTextureARB(GL_TEXTURE0_ARB);
+
+	glActiveTextureARB(GL_TEXTURE3_ARB);
+	glDisable(GL_TEXTURE_2D);
+	glActiveTextureARB(GL_TEXTURE0_ARB);
+
+	CGLSLShader::Unbind();
+
+	return true;
 }
 
 /*
