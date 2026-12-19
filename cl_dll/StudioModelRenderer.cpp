@@ -117,24 +117,99 @@ char studio_fragment_shader[] =
 	"uniform float v_specularpower;\n"
 	"uniform float v_specularscale;\n"
 	"uniform samplerCube shadowcube;\n"
-	"uniform vec4 shadowlight;\n"
-	"uniform float shadowbias;\n"
 	"uniform samplerCube shadowcube2;\n"
+	"uniform samplerCube shadowcube3;\n"
+	"uniform samplerCube shadowcube4;\n"
+	"uniform vec4 shadowlight;\n"
 	"uniform vec4 shadowlight2;\n"
+	"uniform vec4 shadowlight3;\n"
+	"uniform vec4 shadowlight4;\n"
 	"uniform sampler2DShadow spotdepth;\n"
+	"uniform sampler2DShadow spotdepth2;\n"
+	"uniform sampler2DShadow spotdepth3;\n"
+	"uniform sampler2DShadow spotdepth4;\n"
 	"uniform vec4 spotlight;\n"
-	"uniform vec3 spotx;\n"	"uniform vec3 spoty;\n"	"uniform vec3 spotz;\n"
-	"uniform mat4 spotmatrix;\n"	"uniform float spotflsize;\n"
+	"uniform vec4 spotlight2;\n"
+	"uniform vec4 spotlight3;\n"
+	"uniform vec4 spotlight4;\n"
+	"uniform mat4 spotmatrix;\n"
+	"uniform mat4 spotmatrix2;\n"
+	"uniform mat4 spotmatrix3;\n"
+	"uniform mat4 spotmatrix4;\n"
+	"uniform float shadowbias;\n"
+	"uniform float shadowres;\n"
+	"uniform float shadowsoftness;\n"
+	"uniform float shadowfilter;\n"
+	"void FaceAxes(vec3 rel, out vec3 axisU, out vec3 axisV)\n"
+	"{\n"
+	"	vec3 a = abs(rel);\n"
+	"	if (a.x >= a.y && a.x >= a.z)\n"
+	"	{\n"
+	"		axisU = vec3(0.0, 0.0, rel.x > 0.0 ? -1.0 : 1.0);\n"
+	"		axisV = vec3(0.0, -1.0, 0.0);\n"
+	"	}\n"
+	"	else if (a.y >= a.z)\n"
+	"	{\n"
+	"		axisU = vec3(1.0, 0.0, 0.0);\n"
+	"		axisV = vec3(0.0, 0.0, rel.y > 0.0 ? 1.0 : -1.0);\n"
+	"	}\n"
+	"	else\n"
+	"	{\n"
+	"		axisU = vec3(rel.z > 0.0 ? 1.0 : -1.0, 0.0, 0.0);\n"
+	"		axisV = vec3(0.0, -1.0, 0.0);\n"
+	"	}\n"
+	"}\n"
+	"float SampleCube(samplerCube sc, vec3 rel, float radius)\n"
+	"{\n"
+	"	float axis = max(max(abs(rel.x), abs(rel.y)), abs(rel.z));\n"
+	"	float dist = axis * radius * 2.5;\n"
+	"	float depth = textureCube(sc, rel).r;\n"
+	"	float occluder = 1.0 / max(1.0 - depth, 0.000001);\n"
+	"	return (dist - shadowbias <= occluder) ? 1.0 : 0.0;\n"
+	"}\n"
+	"float CubeShadowPCF(samplerCube sc, vec4 sl, vec3 wp)\n"
+	"{\n"
+	"	vec3 rel = (wp - sl.xyz) / (sl.w * 2.5);\n"
+	"	if (shadowfilter <= 0.5)\n"
+	"		return SampleCube(sc, rel, sl.w);\n"
+	"	vec3 axisU, axisV;\n"
+	"	FaceAxes(rel, axisU, axisV);\n"
+	"	float axis = max(max(abs(rel.x), abs(rel.y)), abs(rel.z));\n"
+	"	float flStep = axis * (2.0 / shadowres) * shadowsoftness;\n"
+	"	vec3 stepU = axisU * flStep;\n"
+	"	vec3 stepV = axisV * flStep;\n"
+	"	float shadow = 0.0;\n"
+	"	for (int y = -1; y <= 1; y++)\n"
+	"	{\n"
+	"		for (int x = -1; x <= 1; x++)\n"
+	"			shadow += SampleCube(sc, rel + stepU * float(x) + stepV * float(y), sl.w);\n"
+	"	}\n"
+	"	return shadow / 9.0;\n"
+	"}\n"
+	"float SpotShadowPCF(sampler2DShadow sd, mat4 m, vec3 wp)\n"
+	"{\n"
+	"	vec4 sc = m * vec4(wp, 1.0);\n"
+	"	vec3 c = sc.xyz / sc.w;\n"
+	"	float flStep = shadowsoftness / 512.0;\n"
+	"	float shadow = 0.0;\n"
+	"	for (int y = -1; y <= 1; y++)\n"
+	"	{\n"
+	"		for (int x = -1; x <= 1; x++)\n"
+	"			shadow += shadow2D(sd, c + vec3(flStep * float(x), flStep * float(y), 0.0)).r;\n"
+	"	}\n"
+	"	return shadow / 9.0;\n"
+	"}\n"
 	"void main()\n"
 	"{\n"
 	"	vec2 uv = gl_TexCoord[0].xy;\n"
 	"	vec4 color = texture2D(texture0, uv);\n"
 	"	color.rgb *= 2.0;\n"
+	"	vec3 wp = gl_TexCoord[1].xyz;\n"
 	"	vec3 N = normalize(gl_TexCoord[2].xyz);\n"
 	"	vec3 nmap = texture2D(normalmap, uv).xyz;\n"
 	"	if (dot(nmap, nmap) > 0.01)\n"
 	"	{\n"
-	"		vec3 sp = gl_TexCoord[1].xyz * 64.0;\n"
+	"		vec3 sp = wp * 64.0;\n"
 	"		vec3 dp2 = cross(dFdy(sp), N);\n"
 	"		vec3 dp1 = cross(N, dFdx(sp));\n"
 	"		vec2 duv1 = dFdx(uv);\n"
@@ -157,38 +232,29 @@ char studio_fragment_shader[] =
 	"	{\n"
 	"		if (i >= v_numlights)\n"
 	"			break;\n"
-	"		vec3 dir = gl_TexCoord[1].xyz - v_lightpos[i].xyz;\n"
+	"		vec3 LP = v_lightpos[i].xyz;\n"
+	"		vec3 dir = wp - LP;\n"
 	"		float distsquared = dot(dir, dir);\n"
 	"		dir = normalize(dir);\n"
 	"		float falloff = max(1.0 - distsquared / (v_lightcolor[i].w * v_lightcolor[i].w), 0.0);\n"
 	"		float spot = clamp((max(dot(dir, v_lightfwd[i].xyz), 0.0) - v_lightfwd[i].w) / (1.0 - v_lightfwd[i].w), 0.0, 1.0);\n"
 	"		float attenuation = falloff - (1.0 - spot) * falloff * v_lightpos[i].w;\n"
-	"		if (distance(v_lightpos[i].xyz, shadowlight2.xyz) < 0.5 && shadowlight2.w > 0.0)\n"
-	"		{\n"
-	"			vec3 r2 = (gl_TexCoord[1].xyz - shadowlight2.xyz) / (shadowlight2.w * 2.5);\n"
-	"			float a2 = max(max(abs(r2.x), abs(r2.y)), abs(r2.z));\n"
-	"			float d2 = a2 * shadowlight2.w * 2.5;\n"
-	"			float dep2 = textureCube(shadowcube2, r2).r;\n"
-	"			if (d2 - shadowbias > 1.0 / max(1.0 - dep2, 0.000001))\n"
-	"				attenuation = 0.0;\n"
-	"		}\n"
-	"		if (distance(v_lightpos[i].xyz, shadowlight.xyz) < 0.5 && shadowlight.w > 0.0)\n"
-	"		{\n"
-	"			vec3 srel = (gl_TexCoord[1].xyz - shadowlight.xyz) / (shadowlight.w * 2.5);\n"
-	"			float saxis = max(max(abs(srel.x), abs(srel.y)), abs(srel.z));\n"
-	"			float sdist = saxis * shadowlight.w * 2.5;\n"
-	"			float sdepth = textureCube(shadowcube, srel).r;\n"
-	"			float soccluder = 1.0 / max(1.0 - sdepth, 0.000001);\n"
-	"			if (sdist - shadowbias > soccluder)\n"
-	"				attenuation = 0.0;\n"
-	"		}\n"
-	"\t\tif (distance(v_lightpos[i].xyz, spotlight.xyz) < 0.5 && spotlight.w > 0.0)\n"
-	"\t\t{\n"
-	"\t\t\tvec4 sc = spotmatrix * vec4(gl_TexCoord[1].xyz, 1.0);\n"
-	"\t\t\tsc.xyz /= sc.w;\n"
-	"\t\t\tif (shadow2D(spotdepth, sc.xyz).r < 0.5)\n"
-	"\t\t\t\tattenuation = 0.0;\n"
-	"\t\t}\n"
+	"		if (distance(LP, shadowlight.xyz) < 0.5 && shadowlight.w > 0.0)\n"
+	"			attenuation *= CubeShadowPCF(shadowcube, shadowlight, wp);\n"
+	"		if (distance(LP, shadowlight2.xyz) < 0.5 && shadowlight2.w > 0.0)\n"
+	"			attenuation *= CubeShadowPCF(shadowcube2, shadowlight2, wp);\n"
+	"		if (distance(LP, shadowlight3.xyz) < 0.5 && shadowlight3.w > 0.0)\n"
+	"			attenuation *= CubeShadowPCF(shadowcube3, shadowlight3, wp);\n"
+	"		if (distance(LP, shadowlight4.xyz) < 0.5 && shadowlight4.w > 0.0)\n"
+	"			attenuation *= CubeShadowPCF(shadowcube4, shadowlight4, wp);\n"
+	"		if (distance(LP, spotlight.xyz) < 0.5 && spotlight.w > 0.0)\n"
+	"			attenuation *= SpotShadowPCF(spotdepth, spotmatrix, wp);\n"
+	"		if (distance(LP, spotlight2.xyz) < 0.5 && spotlight2.w > 0.0)\n"
+	"			attenuation *= SpotShadowPCF(spotdepth2, spotmatrix2, wp);\n"
+	"		if (distance(LP, spotlight3.xyz) < 0.5 && spotlight3.w > 0.0)\n"
+	"			attenuation *= SpotShadowPCF(spotdepth3, spotmatrix3, wp);\n"
+	"		if (distance(LP, spotlight4.xyz) < 0.5 && spotlight4.w > 0.0)\n"
+	"			attenuation *= SpotShadowPCF(spotdepth4, spotmatrix4, wp);\n"
 	"		light += v_lightcolor[i].xyz * max(-dot(N, dir) * attenuation, 0.0);\n"
 	"		flSpec += pow(max(-dot(N, dir), 0.0), v_specularpower) * attenuation;\n"
 	"	}\n"
@@ -301,7 +367,12 @@ void CStudioModelRenderer::Init()
 	m_studioShader.SetUniform1i(m_studioShader.GetUniform("glossmap"), 2);
 	m_studioShader.SetUniform1i(m_studioShader.GetUniform("shadowcube"), 3);
 	m_studioShader.SetUniform1i(m_studioShader.GetUniform("shadowcube2"), 4);
-	m_studioShader.SetUniform1i(m_studioShader.GetUniform("spotdepth"), 5);
+	m_studioShader.SetUniform1i(m_studioShader.GetUniform("spotdepth"), 7);
+	m_studioShader.SetUniform1i(m_studioShader.GetUniform("shadowcube3"), 5);
+	m_studioShader.SetUniform1i(m_studioShader.GetUniform("shadowcube4"), 6);
+	m_studioShader.SetUniform1i(m_studioShader.GetUniform("spotdepth2"), 8);
+	m_studioShader.SetUniform1i(m_studioShader.GetUniform("spotdepth3"), 9);
+	m_studioShader.SetUniform1i(m_studioShader.GetUniform("spotdepth4"), 10);
 	m_studioShader.SetUniform1i(m_studioShader.GetUniform("glossmap"), 2);
 	m_studioShader.SetUniform1f(m_studioShader.GetUniform("v_specularpower"), (gBSPRenderer.m_pCvarSpecularPower != nullptr) ? ((gBSPRenderer.m_pCvarSpecularPower->value > 1.0f) ? gBSPRenderer.m_pCvarSpecularPower->value : 1.0f) : 32.0f);
 	m_studioShader.SetUniform1f(m_studioShader.GetUniform("v_specularscale"), (gBSPRenderer.m_pCvarSpecular != nullptr) ? gBSPRenderer.m_pCvarSpecular->value : 1.0f);
@@ -2442,11 +2513,11 @@ void CStudioModelRenderer::StudioSetupRenderer(int rendermode)
 
 	if (gBSPRenderer.m_bShaderSupport && m_pCvarModelShaders->value > 0 && m_pBoundShader == &m_studioShader)
 	{
-		// Pick the nearest cube shadowed lights (two) and the nearest spot light with a map
-		int iCube[2] = {-1, -1};
-		float flBest[2] = {1.0e30f, 1.0e30f};
-		int iSpot = -1;
-		float flSpotBest = 1.0e30f;
+		// Up to four cube shadowed lights and four shadowed spots, nearest first
+		int iCube[4] = {-1, -1, -1, -1};
+		float flBest[4] = {1.0e30f, 1.0e30f, 1.0e30f, 1.0e30f};
+		int iSpot[4] = {-1, -1, -1, -1};
+		float flSpotBest[4] = {1.0e30f, 1.0e30f, 1.0e30f, 1.0e30f};
 
 		for (int i = 0; i < m_iNumModelLights; i++)
 		{
@@ -2455,18 +2526,18 @@ void CStudioModelRenderer::StudioSetupRenderer(int rendermode)
 			if (pl == nullptr)
 				continue;
 
-			float dx = m_vRenderOrigin[0] - pl->origin[0];
-			float dy = m_vRenderOrigin[1] - pl->origin[1];
-			float dz = m_vRenderOrigin[2] - pl->origin[2];
-			float dist = dx * dx + dy * dy + dz * dz;
+			float flDx = m_vRenderOrigin[0] - pl->origin[0];
+			float flDy = m_vRenderOrigin[1] - pl->origin[1];
+			float flDz = m_vRenderOrigin[2] - pl->origin[2];
+			float dist = flDx * flDx + flDy * flDy + flDz * flDz;
 
 			if (pl->shadowcube != 0u)
 			{
-				for (int c = 0; c < 2; c++)
+				for (int c = 0; c < 4; c++)
 				{
 					if (dist < flBest[c])
 					{
-						for (int m = 1; m > c; m--)
+						for (int m = 3; m > c; m--)
 						{
 							flBest[m] = flBest[m - 1];
 							iCube[m] = iCube[m - 1];
@@ -2477,69 +2548,75 @@ void CStudioModelRenderer::StudioSetupRenderer(int rendermode)
 					}
 				}
 			}
-			else if (pl->spotcos > 0.0f && pl->dlightindex >= 0 && gBSPRenderer.m_pDynLights[pl->dlightindex].noshadow == 0 && dist < flSpotBest)
+			else if (pl->spotcos > 0.0f && pl->dlightindex >= 0
+				&& gBSPRenderer.m_pDynLights[pl->dlightindex].noshadow == 0)
 			{
-				flSpotBest = dist;
-				iSpot = i;
+				for (int c = 0; c < 4; c++)
+				{
+					if (dist < flSpotBest[c])
+					{
+						for (int m = 3; m > c; m--)
+						{
+							flSpotBest[m] = flSpotBest[m - 1];
+							iSpot[m] = iSpot[m - 1];
+						}
+						flSpotBest[c] = dist;
+						iSpot[c] = i;
+						break;
+					}
+				}
 			}
 		}
 
-		const char* lightName[2] = {"shadowlight", "shadowlight2"};
-		int cubeUnit[2] = {3, 4};
-		const int iUnits = gBSPRenderer.m_iTUSupport;
+		const char* cubeLightName[4] = {"shadowlight", "shadowlight2", "shadowlight3", "shadowlight4"};
+		const int cubeUnit[4] = {3, 4, 5, 6};
 
-		for (int c = 0; c < 2; c++)
+		for (int c = 0; c < 4; c++)
 		{
-			if (iCube[c] >= 0 && cubeUnit[c] < iUnits)
+			if (iCube[c] >= 0)
 			{
 				mlight_t* pl = m_pModelLights[iCube[c]];
-				m_pBoundShader->SetUniform4f(m_pBoundShader->GetUniform(lightName[c]), pl->origin[0], pl->origin[1], pl->origin[2], pl->radius);
+				m_pBoundShader->SetUniform4f(m_pBoundShader->GetUniform(cubeLightName[c]), pl->origin[0], pl->origin[1], pl->origin[2], pl->radius);
 				gBSPRenderer.glActiveTextureARB(GL_TEXTURE0_ARB + cubeUnit[c]);
 				glEnable(GL_TEXTURE_CUBE_MAP);
 				glBindTexture(GL_TEXTURE_CUBE_MAP, pl->shadowcube);
 			}
 			else
 			{
-				m_pBoundShader->SetUniform4f(m_pBoundShader->GetUniform(lightName[c]), 0.0f, 0.0f, 0.0f, 0.0f);
+				m_pBoundShader->SetUniform4f(m_pBoundShader->GetUniform(cubeLightName[c]), 0.0f, 0.0f, 0.0f, 0.0f);
+			}
+		}
+
+		const char* spotLightName[4] = {"spotlight", "spotlight2", "spotlight3", "spotlight4"};
+		const char* spotMatrixName[4] = {"spotmatrix", "spotmatrix2", "spotmatrix3", "spotmatrix4"};
+		const char* spotDepthName[4] = {"spotdepth", "spotdepth2", "spotdepth3", "spotdepth4"};
+		const int spotUnit[4] = {7, 8, 9, 10};
+		const char* spotDepthResName[4] = {"", "", "", ""};
+
+		for (int c = 0; c < 4; c++)
+		{
+			if (iSpot[c] >= 0)
+			{
+				mlight_t* pl = m_pModelLights[iSpot[c]];
+				cl_dlight_t* dl = &gBSPRenderer.m_pDynLights[pl->dlightindex];
+
+				m_pBoundShader->SetUniform4f(m_pBoundShader->GetUniform(spotLightName[c]), pl->origin[0], pl->origin[1], pl->origin[2], pl->radius);
+				m_pBoundShader->SetUniformMatrix4fv(m_pBoundShader->GetUniform(spotMatrixName[c]), pl->spotmatrix);
+				m_pBoundShader->SetUniform1f(m_pBoundShader->GetUniform(spotDepthResName[c]), 1.0f);
+				gBSPRenderer.glActiveTextureARB(GL_TEXTURE0_ARB + spotUnit[c]);
+				glEnable(GL_TEXTURE_2D);
+				glBindTexture(GL_TEXTURE_2D, dl->depth);
+			}
+			else
+			{
+				m_pBoundShader->SetUniform4f(m_pBoundShader->GetUniform(spotLightName[c]), 0.0f, 0.0f, 0.0f, 0.0f);
 			}
 		}
 
 		m_pBoundShader->SetUniform1f(m_pBoundShader->GetUniform("shadowbias"), gBSPRenderer.m_pCvarShadowBias->value);
-
-		if (iSpot >= 0)
-		{
-			mlight_t* pl = m_pModelLights[iSpot];
-
-			if (pl->dlightindex >= 0 && pl->dlightindex < MAX_DYNLIGHTS)
-			{
-				cl_dlight_t* dl = &gBSPRenderer.m_pDynLights[pl->dlightindex];
-				Vector vZ = -pl->forward;
-				VectorNormalize(vZ);
-				Vector vUp(0.0f, 0.0f, 1.0f);
-				Vector vX, vY;
-				CrossProduct(vUp, vZ, vX);
-				VectorNormalize(vX);
-				CrossProduct(vZ, vX, vY);
-				VectorNormalize(vY);
-
-				m_pBoundShader->SetUniform4f(m_pBoundShader->GetUniform("spotlight"), pl->origin[0], pl->origin[1], pl->origin[2], pl->radius);
-				m_pBoundShader->SetUniform3f(m_pBoundShader->GetUniform("spotx"), vX[0], vX[1], vX[2]);
-				m_pBoundShader->SetUniform3f(m_pBoundShader->GetUniform("spoty"), vY[0], vY[1], vY[2]);
-				m_pBoundShader->SetUniform3f(m_pBoundShader->GetUniform("spotz"), vZ[0], vZ[1], vZ[2]);
-				m_pBoundShader->SetUniform1f(m_pBoundShader->GetUniform("spotflsize"), tan((M_PI / 360.0) * dl->cone_size));
-				m_pBoundShader->SetUniformMatrix4fv(m_pBoundShader->GetUniform("spotmatrix"), pl->spotmatrix);
-
-				gBSPRenderer.glActiveTextureARB(GL_TEXTURE5_ARB);
-				glEnable(GL_TEXTURE_2D);
-				glBindTexture(GL_TEXTURE_2D, dl->depth);
-				gBSPRenderer.glActiveTextureARB(GL_TEXTURE0_ARB);
-			}
-		}
-		else
-		{
-			m_pBoundShader->SetUniform4f(m_pBoundShader->GetUniform("spotlight"), 0.0f, 0.0f, 0.0f, 0.0f);
-		}
-
+		m_pBoundShader->SetUniform1f(m_pBoundShader->GetUniform("shadowres"), (float)SHADOWCUBE_RESOLUTION);
+		m_pBoundShader->SetUniform1f(m_pBoundShader->GetUniform("shadowsoftness"), gBSPRenderer.m_pCvarShadowSoftness ? gBSPRenderer.m_pCvarShadowSoftness->value : 1.5f);
+		m_pBoundShader->SetUniform1f(m_pBoundShader->GetUniform("shadowfilter"), gBSPRenderer.m_pCvarPCFShadows ? gBSPRenderer.m_pCvarPCFShadows->value : 1.0f);
 		gBSPRenderer.glActiveTextureARB(GL_TEXTURE0_ARB);
 	}
 
