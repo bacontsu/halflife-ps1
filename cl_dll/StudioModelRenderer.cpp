@@ -82,9 +82,9 @@ char studio_vertex_shader[] =
 	"uniform vec3 v_diffuselight;\n"
 	"uniform vec2 v_texscale;\n"
 	"uniform int v_radialfog;\n"
-	"uniform vec4 v_lightpos[6];\n"	  // XYZ = Position, W = Is Spotlight?
-	"uniform vec4 v_lightcolor[6];\n" // XYZ = Colour, W = Radius
-	"uniform vec4 v_lightfwd[6];\n"	  // XYZ = Spot direction, W = cos(cutoff)
+	"uniform vec4 v_lightpos[12];\n"	  // XYZ = Position, W = Is Spotlight?
+	"uniform vec4 v_lightcolor[12];\n" // XYZ = Colour, W = Radius
+	"uniform vec4 v_lightfwd[12];\n"	  // XYZ = Spot direction, W = cos(cutoff)
 	"void main()\n"
 	"{\n"
 					"	gl_FrontColor = gl_Color;\n"
@@ -109,9 +109,9 @@ char studio_fragment_shader[] =
 	"uniform vec3 v_ambientlight;\n"
 	"uniform vec3 v_diffuselight;\n"
 	"uniform int v_numlights;\n"
-	"uniform vec4 v_lightpos[6];\n"
-	"uniform vec4 v_lightcolor[6];\n"
-	"uniform vec4 v_lightfwd[6];\n"
+	"uniform vec4 v_lightpos[12];\n"
+	"uniform vec4 v_lightcolor[12];\n"
+	"uniform vec4 v_lightfwd[12];\n"
 	"uniform int v_fogenabled;\n"
 	"uniform float v_bumpstrength;\n"
 	"uniform float v_specularpower;\n"
@@ -153,9 +153,9 @@ char studio_fragment_shader[] =
 	"	}\n"
 	"	vec3 light = v_ambientlight - v_diffuselight * dot(N, v_lightdir);\n"
 	"	float flSpec = 0.0;\n"
-	"	for (int i = 0; i < 6; i++)\n"
+	"	for (int i = 0; i < 12; i++)\n"
 	"	{\n"
-	"		if (i >= v_numlights || i >= 3)\n"
+	"		if (i >= v_numlights)\n"
 	"			break;\n"
 	"		vec3 dir = gl_TexCoord[1].xyz - v_lightpos[i].xyz;\n"
 	"		float distsquared = dot(dir, dir);\n"
@@ -3385,7 +3385,7 @@ qboolean CStudioModelRenderer::StudioCheckBBox()
 	Vector vTemp;
 	static Vector vBounds[8];
 
-	for (int i = 0; i < 8; i++)
+	for (int i = 0; i < 12; i++)
 	{
 		Vector vTemp;
 
@@ -3411,7 +3411,7 @@ qboolean CStudioModelRenderer::StudioCheckBBox()
 	AngleMatrix(m_pCurrentEntity->angles, (*m_protationmatrix));
 	m_pCurrentEntity->angles[PITCH] = -m_pCurrentEntity->angles[PITCH];
 
-	for (int i = 0; i < 8; i++)
+	for (int i = 0; i < 12; i++)
 	{
 		VectorCopy(vBounds[i], vTemp);
 		VectorRotateSSE(vTemp, (*m_protationmatrix), vBounds[i]);
@@ -3425,7 +3425,7 @@ qboolean CStudioModelRenderer::StudioCheckBBox()
 		glBegin(GL_TRIANGLE_STRIP);
 		glColor3f(GL_ONE, GL_ONE, GL_ONE);
 
-		for (int i = 0; i < 8; i++)
+		for (int i = 0; i < 12; i++)
 			glVertex3fv(m_pCurrentEntity->origin + vBounds[i]);
 
 		glEnd();
@@ -3437,7 +3437,7 @@ qboolean CStudioModelRenderer::StudioCheckBBox()
 	// Set the bounding box
 	Vector vMins(9999, 9999, 9999);
 	Vector vMaxs(-9999, -9999, -9999);
-	for (int i = 0; i < 8; i++)
+	for (int i = 0; i < 12; i++)
 	{
 		// Mins
 		if (vBounds[i][0] < vMins[0])

@@ -594,7 +594,7 @@ struct cl_mirror_t
 //		STUDIO RENDERER DEFS
 //
 //==============================
-constexpr int MAX_MODEL_LIGHTS = 6;
+constexpr int MAX_MODEL_LIGHTS = 12;
 constexpr int MAX_MODEL_DECALS = 16;
 constexpr int MAX_CACHE_MODELS = 2048;
 

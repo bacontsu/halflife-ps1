@@ -1222,10 +1222,16 @@ void CBSPRenderer::GetRenderEnts()
 	m_bGotAdditional = false;
 
 	dlight_t* el = m_pFirstELight;
+	int iElights = 0;
 	for (int i = 0; i < MAX_GOLDSRC_ELIGHTS; i++, el++)
 	{
 		if (el->die < gEngfuncs.GetClientTime() || (el->radius == 0.0f))
 			continue;
+
+		if (iElights >= 4 || m_iNumModelLights >= MAX_MODEL_LIGHTS)
+			break;
+
+		iElights++;
 
 		mlight_t* mlight = &m_pModelLights[m_iNumModelLights];
 		m_iNumModelLights++;
@@ -1247,11 +1253,30 @@ void CBSPRenderer::GetRenderEnts()
 		mlight->dlightindex = -1;
 	}
 
+	int iSpotLights = 0;
+	int iPointLights = 0;
 	cl_dlight_t* dl = m_pDynLights;
 	for (int i = 0; i < MAX_DYNLIGHTS; i++, dl++)
 	{
 		if (dl->die < gEngfuncs.GetClientTime() || (dl->radius == 0.0f))
 			continue;
+
+		// 4 spots and 4 points at most, the rest of the slots go to elights
+		if (dl->cone_size != 0.0f)
+		{
+			if (iSpotLights >= 4)
+				continue;
+		}
+		else if (iPointLights >= 4)
+			continue;
+
+		if (m_iNumModelLights >= MAX_MODEL_LIGHTS)
+			break;
+
+		if (dl->cone_size != 0.0f)
+			iSpotLights++;
+		else
+			iPointLights++;
 
 		mlight_t* mlight = &m_pModelLights[m_iNumModelLights];
 
