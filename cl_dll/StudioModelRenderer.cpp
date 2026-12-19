@@ -81,41 +81,118 @@ char studio_vertex_shader[] =
 	"uniform vec3 v_ambientlight;\n"
 	"uniform vec3 v_diffuselight;\n"
 	"uniform vec2 v_texscale;\n"
-	"uniform int v_numlights;\n"
 	"uniform int v_radialfog;\n"
 	"uniform vec4 v_lightpos[6];\n"	  // XYZ = Position, W = Is Spotlight?
 	"uniform vec4 v_lightcolor[6];\n" // XYZ = Colour, W = Radius
 	"uniform vec4 v_lightfwd[6];\n"	  // XYZ = Spot direction, W = cos(cutoff)
 	"void main()\n"
 	"{\n"
-	"	vec3 color = v_ambientlight - v_diffuselight * dot(gl_Normal, v_lightdir);\n"
-	"	for (int i = 0; i < 6; i++)\n"
-	"	{\n"
-	"		if (i >= v_numlights)\n"
-	"			break;\n"
-	"		vec3 dir = gl_Vertex.xyz - v_lightpos[i].xyz;\n"
-	"		float distsquared = dot(dir, dir);\n"
-	"		dir = normalize(dir);\n"
-	"		float falloff = max(1.0 - distsquared / (v_lightcolor[i].w * v_lightcolor[i].w), 0.0);\n"
-	"		float spot = clamp((max(dot(dir, v_lightfwd[i].xyz), 0.0) - v_lightfwd[i].w) / (1.0 - v_lightfwd[i].w), 0.0, 1.0);\n"
-	"		float attenuation = falloff - (1.0 - spot) * falloff * v_lightpos[i].w;\n"
-	"		color += v_lightcolor[i].xyz * max(-dot(gl_Normal, dir) * attenuation, 0.0);\n"
-	"	}\n"
-	"	gl_FrontColor = vec4(clamp(color, 0.0, 1.0), gl_Color.a);\n"
+					"	gl_FrontColor = gl_Color;\n"
+
+
+
 	"	vec4 eyepos = gl_ModelViewMatrix * gl_Vertex;\n"
 	"	gl_Position = gl_ProjectionMatrix * eyepos;\n"
 	"	gl_FogFragCoord = (v_radialfog != 0) ? length(eyepos.xyz) : gl_Position.z;\n"
 	"	gl_TexCoord[0] = vec4(gl_MultiTexCoord0.xy * v_texscale, 0.0, 1.0);\n"
+	"\tgl_TexCoord[1].xyz = gl_Vertex.xyz;\n"
+	"\tgl_TexCoord[2].xyz = gl_Normal.xyz;\n"
 	"}\n";
 
 char studio_fragment_shader[] =
 	"#version 120\n"
 	"uniform sampler2D texture0;\n"
+	"uniform sampler2D normalmap;\n"
+	"uniform sampler2D glossmap;\n"
+	"uniform vec3 v_lightdir;\n"
+	"uniform vec3 v_ambientlight;\n"
+	"uniform vec3 v_diffuselight;\n"
+	"uniform int v_numlights;\n"
+	"uniform vec4 v_lightpos[6];\n"
+	"uniform vec4 v_lightcolor[6];\n"
+	"uniform vec4 v_lightfwd[6];\n"
 	"uniform int v_fogenabled;\n"
+	"uniform float v_bumpstrength;\n"
+	"uniform float v_specularpower;\n"
+	"uniform float v_specularscale;\n"
+	"uniform samplerCube shadowcube;\n"
+	"uniform vec4 shadowlight;\n"
+	"uniform float shadowbias;\n"
+	"uniform samplerCube shadowcube2;\n"
+	"uniform vec4 shadowlight2;\n"
+	"uniform sampler2DShadow spotdepth;\n"
+	"uniform vec4 spotlight;\n"
+	"uniform vec3 spotx;\n"	"uniform vec3 spoty;\n"	"uniform vec3 spotz;\n"	"uniform float spotflsize;\n"
 	"void main()\n"
 	"{\n"
-	"	vec4 color = texture2D(texture0, gl_TexCoord[0].xy);\n"
+	"	vec2 uv = gl_TexCoord[0].xy;\n"
+	"	vec4 color = texture2D(texture0, uv);\n"
 	"	color.rgb *= 2.0;\n"
+	"	vec3 N = normalize(gl_TexCoord[2].xyz);\n"
+	"	vec3 nmap = texture2D(normalmap, uv).xyz;\n"
+	"	if (dot(nmap, nmap) > 0.01)\n"
+	"	{\n"
+	"		vec3 sp = gl_TexCoord[1].xyz * 64.0;\n"
+	"		vec3 dp2 = cross(dFdy(sp), N);\n"
+	"		vec3 dp1 = cross(N, dFdx(sp));\n"
+	"		vec2 duv1 = dFdx(uv);\n"
+	"		vec2 duv2 = dFdy(uv);\n"
+	"		vec3 T = dp2 * duv1.x + dp1 * duv2.x;\n"
+	"		vec3 B = dp2 * duv1.y + dp1 * duv2.y;\n"
+	"		float flMax = max(dot(T, T), dot(B, B));\n"
+	"		if (flMax > 1.0e-12)\n"
+	"		{\n"
+	"			float invmax = inversesqrt(flMax);\n"
+	"			vec3 tn = nmap * 2.0 - 1.0;\n"
+	"			tn.xy *= 0.35 * v_bumpstrength;\n"
+	"			tn.z = sqrt(max(1.0 - dot(tn.xy, tn.xy), 0.0));\n"
+	"			N = normalize(mat3(T * invmax, B * invmax, N) * tn);\n"
+	"		}\n"
+	"	}\n"
+	"	vec3 light = v_ambientlight - v_diffuselight * dot(N, v_lightdir);\n"
+	"	float flSpec = 0.0;\n"
+	"	for (int i = 0; i < 6; i++)\n"
+	"	{\n"
+	"		if (i >= v_numlights || i >= 3)\n"
+	"			break;\n"
+	"		vec3 dir = gl_TexCoord[1].xyz - v_lightpos[i].xyz;\n"
+	"		float distsquared = dot(dir, dir);\n"
+	"		dir = normalize(dir);\n"
+	"		float falloff = max(1.0 - distsquared / (v_lightcolor[i].w * v_lightcolor[i].w), 0.0);\n"
+	"		float spot = clamp((max(dot(dir, v_lightfwd[i].xyz), 0.0) - v_lightfwd[i].w) / (1.0 - v_lightfwd[i].w), 0.0, 1.0);\n"
+	"		float attenuation = falloff - (1.0 - spot) * falloff * v_lightpos[i].w;\n"
+	"		if (distance(v_lightpos[i].xyz, shadowlight2.xyz) < 0.5 && shadowlight2.w > 0.0)\n"
+	"		{\n"
+	"			vec3 r2 = (gl_TexCoord[1].xyz - shadowlight2.xyz) / (shadowlight2.w * 2.5);\n"
+	"			float a2 = max(max(abs(r2.x), abs(r2.y)), abs(r2.z));\n"
+	"			float d2 = a2 * shadowlight2.w * 2.5;\n"
+	"			float dep2 = textureCube(shadowcube2, r2).r;\n"
+	"			if (d2 - shadowbias > 1.0 / max(1.0 - dep2, 0.000001))\n"
+	"				attenuation = 0.0;\n"
+	"		}\n"
+	"		if (distance(v_lightpos[i].xyz, shadowlight.xyz) < 0.5 && shadowlight.w > 0.0)\n"
+	"		{\n"
+	"			vec3 srel = (gl_TexCoord[1].xyz - shadowlight.xyz) / (shadowlight.w * 2.5);\n"
+	"			float saxis = max(max(abs(srel.x), abs(srel.y)), abs(srel.z));\n"
+	"			float sdist = saxis * shadowlight.w * 2.5;\n"
+	"			float sdepth = textureCube(shadowcube, srel).r;\n"
+	"			float soccluder = 1.0 / max(1.0 - sdepth, 0.000001);\n"
+	"			if (sdist - shadowbias > soccluder)\n"
+	"				attenuation = 0.0;\n"
+	"		}\n"
+	"		if (distance(v_lightpos[i].xyz, spotlight.xyz) < 0.5 && spotlight.w > 0.0)\n"
+	"		{\n"	"			vec3 sd = gl_TexCoord[1].xyz - spotlight.xyz;\n"
+	"			float axial = dot(sd, spotz);\n"
+	"			vec3 proj = vec3(dot(sd, spotx), dot(sd, spoty), axial) / max(axial * 2.0, 0.0001);\n"
+	"			float tz = max(axial / spotlight.w, 0.0);\n"
+	"			float sz = (shadow2D(spotdepth, vec3(proj.xy, tz)).r > 0.5) ? 1.0 : 0.0;\n"
+	"			if (tz - 0.01 > sz)\n"	"				attenuation = 0.0;\n"	"		}\n"
+	"		light += v_lightcolor[i].xyz * max(-dot(N, dir) * attenuation, 0.0);\n"
+	"		flSpec += pow(max(-dot(N, dir), 0.0), v_specularpower) * attenuation;\n"
+	"	}\n"
+	"	color.rgb *= clamp(light, 0.0, 1.0);\n"
+	"	float flGloss = texture2D(glossmap, uv).r;\n"
+	"	color.rgb += vec3(flSpec * flGloss * v_specularscale);\n"
 	"	color *= gl_Color;\n"
 	"	if (v_fogenabled != 0)\n"
 	"	{\n"
@@ -218,6 +295,15 @@ void CStudioModelRenderer::Init()
 
 	m_studioShader.Bind();
 	m_studioShader.SetUniform1i(m_studioShader.GetUniform("texture0"), 0);
+	m_studioShader.SetUniform1i(m_studioShader.GetUniform("normalmap"), 1);
+	m_studioShader.SetUniform1i(m_studioShader.GetUniform("glossmap"), 2);
+	m_studioShader.SetUniform1i(m_studioShader.GetUniform("shadowcube"), 3);
+	m_studioShader.SetUniform1i(m_studioShader.GetUniform("shadowcube2"), 4);
+	m_studioShader.SetUniform1i(m_studioShader.GetUniform("spotdepth"), 5);
+	m_studioShader.SetUniform1i(m_studioShader.GetUniform("glossmap"), 2);
+	m_studioShader.SetUniform1f(m_studioShader.GetUniform("v_specularpower"), (gBSPRenderer.m_pCvarSpecularPower != nullptr) ? ((gBSPRenderer.m_pCvarSpecularPower->value > 1.0f) ? gBSPRenderer.m_pCvarSpecularPower->value : 1.0f) : 32.0f);
+	m_studioShader.SetUniform1f(m_studioShader.GetUniform("v_specularscale"), (gBSPRenderer.m_pCvarSpecular != nullptr) ? gBSPRenderer.m_pCvarSpecular->value : 1.0f);
+	m_studioShader.SetUniform1f(m_studioShader.GetUniform("v_bumpstrength"), (gBSPRenderer.m_pCvarBump != nullptr) ? ((gBSPRenderer.m_pCvarBump->value > 1.0f) ? 1.0f : gBSPRenderer.m_pCvarBump->value) : 1.0f);
 
 	m_studioShaderNoVS.Bind();
 	m_studioShaderNoVS.SetUniform1i(m_studioShaderNoVS.GetUniform("texture0"), 0);
@@ -2262,6 +2348,7 @@ void CStudioModelRenderer::StudioSetupRenderer(int rendermode)
 			m_pBoundShader->SetUniform3f(m_pBoundUniforms->lightdir, m_pLighting.lightdir[0], m_pLighting.lightdir[1], m_pLighting.lightdir[2]);
 			m_pBoundShader->SetUniform3f(m_pBoundUniforms->ambientlight, m_pLighting.ambientlight[0], m_pLighting.ambientlight[1], m_pLighting.ambientlight[2]);
 			m_pBoundShader->SetUniform3f(m_pBoundUniforms->diffuselight, m_pLighting.diffuselight[0], m_pLighting.diffuselight[1], m_pLighting.diffuselight[2]);
+			m_pBoundShader->SetUniform3f(m_pBoundShader->GetUniform("v_campos"), m_vRenderOrigin[0], m_vRenderOrigin[1], m_vRenderOrigin[2]);
 		}
 		else
 		{
@@ -2349,6 +2436,108 @@ void CStudioModelRenderer::StudioSetupRenderer(int rendermode)
 			m_pBoundShader->SetUniform4fv(m_pBoundUniforms->lightcolor, m_iNumModelLights, &flLightColor[0][0]);
 			m_pBoundShader->SetUniform4fv(m_pBoundUniforms->lightfwd, m_iNumModelLights, &flLightFwd[0][0]);
 		}
+	}
+
+	if (gBSPRenderer.m_bShaderSupport && m_pCvarModelShaders->value > 0 && m_pBoundShader == &m_studioShader)
+	{
+		// Pick the nearest cube shadowed lights (two) and the nearest spot light with a map
+		int iCube[2] = {-1, -1};
+		float flBest[2] = {1.0e30f, 1.0e30f};
+		int iSpot = -1;
+		float flSpotBest = 1.0e30f;
+
+		for (int i = 0; i < m_iNumModelLights; i++)
+		{
+			mlight_t* pl = m_pModelLights[i];
+
+			if (pl == nullptr)
+				continue;
+
+			float dx = m_vRenderOrigin[0] - pl->origin[0];
+			float dy = m_vRenderOrigin[1] - pl->origin[1];
+			float dz = m_vRenderOrigin[2] - pl->origin[2];
+			float dist = dx * dx + dy * dy + dz * dz;
+
+			if (pl->shadowcube != 0u)
+			{
+				for (int c = 0; c < 2; c++)
+				{
+					if (dist < flBest[c])
+					{
+						for (int m = 1; m > c; m--)
+						{
+							flBest[m] = flBest[m - 1];
+							iCube[m] = iCube[m - 1];
+						}
+						flBest[c] = dist;
+						iCube[c] = i;
+						break;
+					}
+				}
+			}
+			else if (pl->spotcos > 0.0f && pl->dlightindex >= 0 && dist < flSpotBest)
+			{
+				flSpotBest = dist;
+				iSpot = i;
+			}
+		}
+
+		const char* lightName[2] = {"shadowlight", "shadowlight2"};
+		int cubeUnit[2] = {3, 4};
+		const int iUnits = gBSPRenderer.m_iTUSupport;
+
+		for (int c = 0; c < 2; c++)
+		{
+			if (iCube[c] >= 0 && cubeUnit[c] < iUnits)
+			{
+				mlight_t* pl = m_pModelLights[iCube[c]];
+				m_pBoundShader->SetUniform4f(m_pBoundShader->GetUniform(lightName[c]), pl->origin[0], pl->origin[1], pl->origin[2], pl->radius);
+				gBSPRenderer.glActiveTextureARB(GL_TEXTURE0_ARB + cubeUnit[c]);
+				glEnable(GL_TEXTURE_CUBE_MAP);
+				glBindTexture(GL_TEXTURE_CUBE_MAP, pl->shadowcube);
+			}
+			else
+			{
+				m_pBoundShader->SetUniform4f(m_pBoundShader->GetUniform(lightName[c]), 0.0f, 0.0f, 0.0f, 0.0f);
+			}
+		}
+
+		m_pBoundShader->SetUniform1f(m_pBoundShader->GetUniform("shadowbias"), gBSPRenderer.m_pCvarShadowBias->value);
+
+		if (iSpot >= 0 && iUnits > 5)
+		{
+			mlight_t* pl = m_pModelLights[iSpot];
+
+			if (pl->dlightindex >= 0 && pl->dlightindex < MAX_DYNLIGHTS)
+			{
+				cl_dlight_t* dl = &gBSPRenderer.m_pDynLights[pl->dlightindex];
+				Vector vZ = -pl->forward;
+				VectorNormalize(vZ);
+				Vector vUp(0.0f, 0.0f, 1.0f);
+				Vector vX, vY;
+				CrossProduct(vUp, vZ, vX);
+				VectorNormalize(vX);
+				CrossProduct(vZ, vX, vY);
+				VectorNormalize(vY);
+
+				m_pBoundShader->SetUniform4f(m_pBoundShader->GetUniform("spotlight"), pl->origin[0], pl->origin[1], pl->origin[2], pl->radius);
+				m_pBoundShader->SetUniform3f(m_pBoundShader->GetUniform("spotx"), vX[0], vX[1], vX[2]);
+				m_pBoundShader->SetUniform3f(m_pBoundShader->GetUniform("spoty"), vY[0], vY[1], vY[2]);
+				m_pBoundShader->SetUniform3f(m_pBoundShader->GetUniform("spotz"), vZ[0], vZ[1], vZ[2]);
+				m_pBoundShader->SetUniform1f(m_pBoundShader->GetUniform("spotflsize"), tan((M_PI / 360.0) * dl->cone_size));
+
+				gBSPRenderer.glActiveTextureARB(GL_TEXTURE5_ARB);
+				glEnable(GL_TEXTURE_2D);
+				glBindTexture(GL_TEXTURE_2D, dl->depth);
+				gBSPRenderer.glActiveTextureARB(GL_TEXTURE0_ARB);
+			}
+		}
+		else
+		{
+			m_pBoundShader->SetUniform4f(m_pBoundShader->GetUniform("spotlight"), 0.0f, 0.0f, 0.0f, 0.0f);
+		}
+
+		gBSPRenderer.glActiveTextureARB(GL_TEXTURE0_ARB);
 	}
 
 	if (m_pCvarModelsLightDebug->value > 0)
@@ -3016,6 +3205,80 @@ void CStudioModelRenderer::StudioDrawMesh(mstudiomesh_t* pmesh, mstudiotexture_t
 		{
 			glBindTexture(GL_TEXTURE_2D, ptex->index);
 			m_iCurrentBinding = ptex->index;
+		}
+
+		// Normal map for this model texture, bound on unit 1 for the bump shader
+		{
+			static std::unordered_map<std::string, GLuint> mapModelNormal;
+			std::string strName(ptex->name);
+			FranUtils::StringUtils::LowerCase_Ref(strName);
+			auto it = mapModelNormal.find(strName);
+
+			if (it == mapModelNormal.end())
+			{
+				// Models keep their textures in separate files, so the texture name is often
+				// just "front" or "lowerside". Try the texture name first, then the model name.
+				GLuint uiNormal = gBSPRenderer.LoadMaterialTexture("gfx/textures/models/" + strName + "_normal");
+
+				if (uiNormal == 0u && m_pCurrentEntity != nullptr && m_pCurrentEntity->model != nullptr)
+				{
+					std::string strModel(m_pCurrentEntity->model->name);
+					size_t nSlash = strModel.find_last_of("/\\");
+
+					if (nSlash != std::string::npos)
+						strModel = strModel.substr(nSlash + 1);
+
+					size_t nDot = strModel.find_last_of('.');
+
+					if (nDot != std::string::npos)
+						strModel = strModel.substr(0, nDot);
+
+					FranUtils::StringUtils::LowerCase_Ref(strModel);
+					uiNormal = gBSPRenderer.LoadMaterialTexture("gfx/textures/models/" + strModel + "_normal");
+				}
+
+				it = mapModelNormal.insert(std::make_pair(strName, uiNormal)).first;
+			}
+
+			gBSPRenderer.glActiveTextureARB(GL_TEXTURE1_ARB);
+			glBindTexture(GL_TEXTURE_2D, it->second);
+
+			// Gloss map on unit 2, same lookup, same fallbacks, cached like the normal
+			static std::unordered_map<std::string, GLuint> mapModelGloss;
+			auto itGloss = mapModelGloss.find(strName);
+			GLuint uiGloss = 0u;
+
+			if (itGloss != mapModelGloss.end())
+			{
+				uiGloss = itGloss->second;
+			}
+			else
+			{
+				uiGloss = gBSPRenderer.LoadMaterialTexture("gfx/textures/models/" + strName + "_gloss");
+
+			if (uiGloss == 0u && m_pCurrentEntity != nullptr && m_pCurrentEntity->model != nullptr)
+			{
+				std::string strModel(m_pCurrentEntity->model->name);
+				size_t nSlash = strModel.find_last_of("/\\");
+
+				if (nSlash != std::string::npos)
+					strModel = strModel.substr(nSlash + 1);
+
+				size_t nDot = strModel.find_last_of('.');
+
+				if (nDot != std::string::npos)
+					strModel = strModel.substr(0, nDot);
+
+				FranUtils::StringUtils::LowerCase_Ref(strModel);
+				uiGloss = gBSPRenderer.LoadMaterialTexture("gfx/textures/models/" + strModel + "_gloss");
+				}
+
+				mapModelGloss.insert(std::make_pair(strName, uiGloss));
+			}
+
+			gBSPRenderer.glActiveTextureARB(GL_TEXTURE2_ARB);
+			glBindTexture(GL_TEXTURE_2D, uiGloss);
+			gBSPRenderer.glActiveTextureARB(GL_TEXTURE0_ARB);
 		}
 	}
 

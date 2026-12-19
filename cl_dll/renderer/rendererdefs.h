@@ -667,6 +667,10 @@ struct mlight_t
 
 	Vector mins;
 	Vector maxs;
+
+	// Shadow resources of the dynamic light this came from
+	GLuint shadowcube;
+	int dlightindex;
 };
 
 struct texentry_t
