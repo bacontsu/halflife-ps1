@@ -265,8 +265,8 @@ constexpr int MAX_LIGHTMAPS = 64;
 constexpr int MAX_DYNLIGHTS = 64;
 constexpr int MAX_MAP_DETAILOBJECTS = 512;
 constexpr int MAX_MAP_LEAFS = 65534;
-constexpr int DEPTHMAP_RESOLUTION = 256;
-constexpr int SHADOWCUBE_RESOLUTION = 256;
+constexpr int DEPTHMAP_RESOLUTION = 512;
+constexpr int SHADOWCUBE_RESOLUTION = 512;
 constexpr int MAX_POINTSHADOW_MAPS = 8;
 constexpr int MAX_MAP_TEXTURES = 512;
 constexpr int LIGHTMAP_RESOLUTION = 1024;
@@ -671,6 +671,11 @@ struct mlight_t
 	// Shadow resources of the dynamic light this came from
 	GLuint shadowcube;
 	int dlightindex;
+
+	// World -> spot shadow map transform, built once per frame in GetRenderEnts
+	// with the exact same chain SetupSpotLight uses, so models do not depend on
+	// the world pass having run first.
+	float spotmatrix[16];
 };
 
 struct texentry_t

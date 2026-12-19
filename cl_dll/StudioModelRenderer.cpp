@@ -97,6 +97,7 @@ char studio_vertex_shader[] =
 	"	gl_TexCoord[0] = vec4(gl_MultiTexCoord0.xy * v_texscale, 0.0, 1.0);\n"
 	"\tgl_TexCoord[1].xyz = gl_Vertex.xyz;\n"
 	"\tgl_TexCoord[2].xyz = gl_Normal.xyz;\n"
+	"\tgl_TexCoord[3].xyz = (gl_ModelViewMatrix * gl_Vertex).xyz;\n"
 	"}\n";
 
 char studio_fragment_shader[] =
@@ -122,7 +123,8 @@ char studio_fragment_shader[] =
 	"uniform vec4 shadowlight2;\n"
 	"uniform sampler2DShadow spotdepth;\n"
 	"uniform vec4 spotlight;\n"
-	"uniform vec3 spotx;\n"	"uniform vec3 spoty;\n"	"uniform vec3 spotz;\n"	"uniform float spotflsize;\n"
+	"uniform vec3 spotx;\n"	"uniform vec3 spoty;\n"	"uniform vec3 spotz;\n"
+	"uniform mat4 spotmatrix;\n"	"uniform float spotflsize;\n"
 	"void main()\n"
 	"{\n"
 	"	vec2 uv = gl_TexCoord[0].xy;\n"
@@ -180,13 +182,13 @@ char studio_fragment_shader[] =
 	"			if (sdist - shadowbias > soccluder)\n"
 	"				attenuation = 0.0;\n"
 	"		}\n"
-	"		if (distance(v_lightpos[i].xyz, spotlight.xyz) < 0.5 && spotlight.w > 0.0)\n"
-	"		{\n"	"			vec3 sd = gl_TexCoord[1].xyz - spotlight.xyz;\n"
-	"			float axial = dot(sd, spotz);\n"
-	"			vec3 proj = vec3(dot(sd, spotx), dot(sd, spoty), axial) / max(axial * 2.0, 0.0001);\n"
-	"			float tz = max(axial / spotlight.w, 0.0);\n"
-	"			float sz = (shadow2D(spotdepth, vec3(proj.xy, tz)).r > 0.5) ? 1.0 : 0.0;\n"
-	"			if (tz - 0.01 > sz)\n"	"				attenuation = 0.0;\n"	"		}\n"
+	"\t\tif (distance(v_lightpos[i].xyz, spotlight.xyz) < 0.5 && spotlight.w > 0.0)\n"
+	"\t\t{\n"
+	"\t\t\tvec4 sc = spotmatrix * vec4(gl_TexCoord[1].xyz, 1.0);\n"
+	"\t\t\tsc.xyz /= sc.w;\n"
+	"\t\t\tif (shadow2D(spotdepth, sc.xyz).r < 0.5)\n"
+	"\t\t\t\tattenuation = 0.0;\n"
+	"\t\t}\n"
 	"		light += v_lightcolor[i].xyz * max(-dot(N, dir) * attenuation, 0.0);\n"
 	"		flSpec += pow(max(-dot(N, dir), 0.0), v_specularpower) * attenuation;\n"
 	"	}\n"
@@ -2475,7 +2477,7 @@ void CStudioModelRenderer::StudioSetupRenderer(int rendermode)
 					}
 				}
 			}
-			else if (pl->spotcos > 0.0f && pl->dlightindex >= 0 && dist < flSpotBest)
+			else if (pl->spotcos > 0.0f && pl->dlightindex >= 0 && gBSPRenderer.m_pDynLights[pl->dlightindex].noshadow == 0 && dist < flSpotBest)
 			{
 				flSpotBest = dist;
 				iSpot = i;
@@ -2504,7 +2506,7 @@ void CStudioModelRenderer::StudioSetupRenderer(int rendermode)
 
 		m_pBoundShader->SetUniform1f(m_pBoundShader->GetUniform("shadowbias"), gBSPRenderer.m_pCvarShadowBias->value);
 
-		if (iSpot >= 0 && iUnits > 5)
+		if (iSpot >= 0)
 		{
 			mlight_t* pl = m_pModelLights[iSpot];
 
@@ -2525,6 +2527,7 @@ void CStudioModelRenderer::StudioSetupRenderer(int rendermode)
 				m_pBoundShader->SetUniform3f(m_pBoundShader->GetUniform("spoty"), vY[0], vY[1], vY[2]);
 				m_pBoundShader->SetUniform3f(m_pBoundShader->GetUniform("spotz"), vZ[0], vZ[1], vZ[2]);
 				m_pBoundShader->SetUniform1f(m_pBoundShader->GetUniform("spotflsize"), tan((M_PI / 360.0) * dl->cone_size));
+				m_pBoundShader->SetUniformMatrix4fv(m_pBoundShader->GetUniform("spotmatrix"), pl->spotmatrix);
 
 				gBSPRenderer.glActiveTextureARB(GL_TEXTURE5_ARB);
 				glEnable(GL_TEXTURE_2D);
@@ -3212,6 +3215,8 @@ void CStudioModelRenderer::StudioDrawMesh(mstudiomesh_t* pmesh, mstudiotexture_t
 			static std::unordered_map<std::string, GLuint> mapModelNormal;
 			std::string strName(ptex->name);
 			FranUtils::StringUtils::LowerCase_Ref(strName);
+			gBSPRenderer.glActiveTextureARB(GL_TEXTURE1_ARB);
+
 			auto it = mapModelNormal.find(strName);
 
 			if (it == mapModelNormal.end())
@@ -3245,6 +3250,8 @@ void CStudioModelRenderer::StudioDrawMesh(mstudiomesh_t* pmesh, mstudiotexture_t
 
 			// Gloss map on unit 2, same lookup, same fallbacks, cached like the normal
 			static std::unordered_map<std::string, GLuint> mapModelGloss;
+			gBSPRenderer.glActiveTextureARB(GL_TEXTURE2_ARB);
+
 			auto itGloss = mapModelGloss.find(strName);
 			GLuint uiGloss = 0u;
 
@@ -3279,6 +3286,11 @@ void CStudioModelRenderer::StudioDrawMesh(mstudiomesh_t* pmesh, mstudiotexture_t
 			gBSPRenderer.glActiveTextureARB(GL_TEXTURE2_ARB);
 			glBindTexture(GL_TEXTURE_2D, uiGloss);
 			gBSPRenderer.glActiveTextureARB(GL_TEXTURE0_ARB);
+
+			// Material loads bind internally on whatever unit is active. Put the mesh
+			// texture back and refresh the cached binding so the engine does not skip it.
+			glBindTexture(GL_TEXTURE_2D, ptex->index);
+			m_iCurrentBinding = ptex->index;
 		}
 	}
 

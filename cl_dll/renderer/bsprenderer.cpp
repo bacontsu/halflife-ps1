@@ -130,7 +130,7 @@ char shadow_fp[] =
 	"void main()\n"
 	"{\n"
 	"	vec3 coord = gl_TexCoord[2].xyz / gl_TexCoord[2].w;\n"
-	"	float flStep = shadowsize / 256.0;\n"
+	"	float flStep = shadowsize / 512.0;\n"
 	"	float shadow = 0.0;\n"
 	"	for (int y = -1; y <= 1; y++)\n"
 	"	{\n"
@@ -487,7 +487,7 @@ char dynspot_fp[] =
 	"		flSpec = (flSheen + flSharp) * flGloss * specularscale;\n"
 	"	}\n"
 	"	vec3 sc = gl_TexCoord[2].xyz / gl_TexCoord[2].w;\n"
-	"	float flStep = shadowsize / 256.0;\n"
+	"	float flStep = shadowsize / 512.0;\n"
 	"	float shadow = 0.0;\n"
 	"	for (int y = -1; y <= 1; y++)\n"
 	"	{\n"
@@ -1019,6 +1019,68 @@ GetRenderEnts
 
 ====================
 */
+
+/*
+====================
+BuildSpotShadowMatrix
+
+Same chain SetupSpotLight builds with GL calls (bias * frustum * lookAt), done with plain
+math so the model pass can have a valid spot shadow matrix without touching GL state or
+depending on the world pass having run first.
+====================
+*/
+static void BuildSpotShadowMatrix(const Vector& origin, const Vector& forward, float coneSize, float* out, bool bReversed)
+{
+	const float flSize = tan((M_PI / 360.0) * coneSize);
+	const float flFrustum[16] = {2 / (flSize * 2), 0, 0, 0, 0, 2 / (flSize * 2), 0, 0, 0, 0, -1, -1, 0, 0, -2, 0};
+	const float flBias[16] = {0.5f, 0, 0, 0, 0, 0.5f, 0, 0, 0, 0, 0.5f, 0, 0.5f, 0.5f, 0.5f, 1.0f};
+
+	Vector vZ = -forward;
+	VectorNormalize(vZ);
+	Vector vUp(0.0f, 0.0f, bReversed ? -1.0f : 1.0f);
+	Vector vX, vY;
+	CrossProduct(vUp, vZ, vX);
+	VectorNormalize(vX);
+	CrossProduct(vZ, vX, vY);
+	VectorNormalize(vY);
+
+	const float flView[16] = {
+		vX[0], vY[0], vZ[0], 0.0f,
+		vX[1], vY[1], vZ[1], 0.0f,
+		vX[2], vY[2], vZ[2], 0.0f,
+		-DotProduct(vX, origin), -DotProduct(vY, origin), -DotProduct(vZ, origin), 1.0f};
+
+	float flTemp[16];
+
+	// temp = frustum * view
+	for (int c = 0; c < 4; c++)
+	{
+		for (int r = 0; r < 4; r++)
+		{
+			float sum = 0.0f;
+
+			for (int k = 0; k < 4; k++)
+				sum += flFrustum[k * 4 + r] * flView[c * 4 + k];
+
+			flTemp[c * 4 + r] = sum;
+		}
+	}
+
+	// out = bias * temp
+	for (int c = 0; c < 4; c++)
+	{
+		for (int r = 0; r < 4; r++)
+		{
+			float sum = 0.0f;
+
+			for (int k = 0; k < 4; k++)
+				sum += flBias[k * 4 + r] * flTemp[c * 4 + k];
+
+			out[c * 4 + r] = sum;
+		}
+	}
+}
+
 void CBSPRenderer::GetRenderEnts()
 {
 	// Clear counters
@@ -1219,6 +1281,8 @@ void CBSPRenderer::GetRenderEnts()
 			FixVectorForSpotlight(vAngles);
 			AngleVectors(vAngles, mlight->forward, nullptr, nullptr);
 			mlight->spotcos = dl->cone_size;
+
+		BuildSpotShadowMatrix(dl->origin, mlight->forward, dl->cone_size, mlight->spotmatrix, IsPitchReversed(dl->angles[PITCH]) != 0);
 			mlight->frustum = &dl->frustum;
 		}
 
@@ -5759,12 +5823,6 @@ bool CBSPRenderer::DrawWorldFirstPass()
 		iNumLights++;
 	}
 
-	if (iNumLights == 0)
-	{
-		// No light to take a direction from, keep the face flat
-		return false;
-	}
-
 	m_worldBumpShader.Bind();
 	m_worldBumpShader.SetUniform1f(m_worldBumpShader.GetUniform("lightcount"), (float)iNumLights);
 	m_worldBumpShader.SetUniform1f(m_worldBumpShader.GetUniform("bumpstrength"), (m_pCvarBump->value > 1.0f) ? 1.0f : m_pCvarBump->value);
@@ -6083,6 +6141,9 @@ void CBSPRenderer::SetupSpotLight()
 		glScalef(0.5, 0.5, 0.5);
 
 		glMultMatrixf(flFrustum);
+
+	// Keep the world spot shadow matrix so models can be shadowed by it too
+	glGetFloatv(GL_TEXTURE_MATRIX, m_flSpotLightMatrix);
 		MyLookAt(m_vCurDLightOrigin[0], m_vCurDLightOrigin[1], m_vCurDLightOrigin[2], vTarget[0], vTarget[1], vTarget[2], 0, 0, (bReversed != 0) ? -1 : 1);
 		glMatrixMode(GL_MODELVIEW);
 
